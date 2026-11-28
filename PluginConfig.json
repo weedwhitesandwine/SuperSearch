@@ -1,0 +1,14 @@
+{
+  "name": "Daytrace",
+  "pluginKey": "Daytrace",
+  "pluginID": "nwwnu7l0fp6ahchw",
+  "jsMainPath": "index",
+  "iconPath": "assets/icon.png",
+  "desc": "Daytrace finds what you wrote on a given day. Type a day (27 Nov, 2026-11-27, yesterday, monday) or tap one on the calendar, and it lists every page in your notebooks connected with that day: pages where you wrote that date at the top, notebooks named for that day, pages you wrote on that day, and pages added that day. Tap a page to open it there.\n\nIt reads the dates the Supernote keeps inside each notebook. Real-time recognition notebooks know when you wrote; standard notebooks only know when each page was added. Settings explains what it can and can't see.\n\nOpen it from the plugin button in the toolbar of a note or document. Needs permission to read your notebooks; it never changes them. No internet.",
+  "author": "weedwhitesandwine",
+  "versionName": "1.0.0",
+  "versionCode": "1",
+  "uses-permissions": [
+    "plugin.permission.FILE:READ"
+  ]
+}
