@@ -1,5 +1,7 @@
 # SuperSearch
 
+![SuperSearch](docs/img/1-hero.png)
+
 **SuperSearch** searches your Supernote like a search engine, and finds what you wrote on any day. One box takes words, a file name or a day. Tap a result to open it at the right page.
 
 SuperSearch grew out of Daytrace. Installing it replaces Daytrace.
@@ -55,6 +57,15 @@ The built-in search has separate modes (File, Keyword, Star, Handwriting, Text) 
 - results that open at the right page;
 - folder and name together, and search inside a folder;
 - close matches, phrases and joined words.
+
+## Pictures
+
+| | | |
+|---|---|---|
+| ![One box](docs/img/2-one-box.png) | ![Words](docs/img/3-words.png) | ![Any day](docs/img/4-days.png) |
+| ![PDFs and books](docs/img/5-pdfs.png) | ![When and stars](docs/img/6-when.png) | |
+
+The example notebooks in the pictures are made up.
 
 ## Install
 
