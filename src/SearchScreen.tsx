@@ -441,7 +441,7 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
     const base = await loadIndex();
     if (!fresh) setIndex(i => i ?? base);
     try {
-      const next = await updateIndex(base, settingsRef.current, (what, done, total) => setProgress(total ? {what, done, total} : null), fresh);
+      const next = await updateIndex(base, settingsRef.current, (what, done, total) => setProgress(total ? {what, done, total} : null), fresh, setIndex);
       setIndex(next);
     } catch (e: any) {
       setError(`Couldn’t read your files: ${e?.message ?? e}`);

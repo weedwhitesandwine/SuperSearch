@@ -141,7 +141,7 @@ async function readInk(doc: string, p: number): Promise<string | null> {
 
 /** Bring the index up to date: list every file again, read new and changed notebooks and PDF notes,
  *  forget deleted ones. */
-export async function updateIndex(index: Index, settings: Settings, onProgress: Progress, fresh = false): Promise<Index> {
+export async function updateIndex(index: Index, settings: Settings, onProgress: Progress, fresh = false, onReady?: (i: Index) => void): Promise<Index> {
   // The file open underneath (the one SuperSearch was opened from) may hold writing not saved yet: the
   // Supernote saves a notebook or a PDF's notes a little later. Save a notebook now; read an open
   // document's writing from the document itself below, whatever its saved copy says.
@@ -177,7 +177,10 @@ export async function updateIndex(index: Index, settings: Settings, onProgress: 
     } catch {
       /* unreadable or half-synced: try again next time */
     }
-    if (i % 40 === 39) await writeJson('index.json', next).catch(() => {});
+    if (i % 40 === 39) {
+      await writeJson('index.json', next).catch(() => {});
+      onReady?.({...next, notes: {...next.notes}});
+    }
   }
 
   // PDF and book notes: which pages, when; and, when switched on, what is written there.
@@ -212,6 +215,11 @@ export async function updateIndex(index: Index, settings: Settings, onProgress: 
         if (!inkTodo.some(t => t.path === markPath)) inkTodo.push({path: markPath, doc: openDoc});
       }
     } catch {}
+  }
+  // Names and notebooks are ready: let searching use them while PDF handwriting is still being read.
+  if (inkTodo.length) {
+    await writeJson('index.json', next).catch(() => {});
+    onReady?.({...next, marks: {...next.marks}});
   }
   if (inkTodo.length) {
     const pages = inkTodo.reduce((a, t) => a + next.marks[t.path].pages.length, 0);
