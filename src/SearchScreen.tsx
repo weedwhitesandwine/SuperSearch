@@ -100,6 +100,15 @@ function YesNo({value, onChange, yes = 'Yes', no = 'No'}: {value: boolean; onCha
   );
 }
 
+function Tick({on, label, onPress}: {on: boolean; label: string; onPress: () => void}) {
+  return (
+    <Pressable onPress={onPress} style={st.tick}>
+      <View style={[st.box, on && {backgroundColor: INK}]}>{on ? <Text style={{color: '#ffffff', fontSize: 20, fontWeight: '700'}}>✓</Text> : null}</View>
+      <Text style={st.tickText}>{label}</Text>
+    </Pressable>
+  );
+}
+
 function Chip({label, on, onPress}: {label: string; on?: boolean; onPress: () => void}) {
   return (
     <Pressable onPress={onPress} style={[st.chip, on && {backgroundColor: INK, borderColor: INK}]}>
@@ -331,6 +340,7 @@ function SettingsPage({settings, setSettings, onBack, onReread, index, version, 
         <Text style={st.bullet}>• Names of every folder and file in Note, Document, MyStyle, EXPORT, INBOX and SCREENSHOT, and on an SD card, pictures included.</Text>
         <Text style={st.bullet}>• Inside notebooks: your handwriting (in real-time recognition notebooks), typed text boxes and keywords. Text boxes and keywords are found in every notebook, recognition or not.</Text>
         <Text style={st.bullet}>• On PDFs and books: your typed text boxes and keywords, and your handwriting, read by the Supernote’s own handwriting recognition (see below).</Text>
+        <Text style={st.bullet}>• Stars: tick “⛤ Starred pages” to see only pages with a star (pentagram) you drew, on its own or with words or a day.</Text>
         <Text style={st.bullet}>• Days: type a day (“nov 21”, “21/11”, “2026-11-21”, “11月21日”, “yesterday”, “monday”) or tap one on the calendar. Words and a day together (“banana nov 21”) find pages from that day with those words.</Text>
         <Text style={st.p}>
           Results come in this order: folders, files by name, then pages with the words inside them. Words match from their start, so “bana” finds banana; capitals and accents don’t matter. Put words in quotes to find them side by side (“ice cream”). Tap “Search in here” on a folder to search only inside it.
@@ -436,6 +446,7 @@ interface Active {
   q: string;
   when: When;
   scope: string | null;
+  starred: boolean;
 }
 
 export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
@@ -447,6 +458,7 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
   const [active, setActive] = useState<Active | null>(null);
   const [when, setWhen] = useState<When>({kind: 'all'});
   const [scope, setScope] = useState<string | null>(null);
+  const [starred, setStarred] = useState(false);
   const [menu, setMenu] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
   const [month, setMonth] = useState(() => firstOfMonth());
@@ -529,24 +541,24 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
 
   // The results follow the index (it grows while reading) and the options, without losing the chosen chip.
   const res = useMemo(
-    () => (index && active ? search(index, active.q, {when: active.when, settings, headings: heads, scope: active.scope}) : null),
+    () => (index && active ? search(index, active.q, {when: active.when, settings, headings: heads, scope: active.scope, starred: active.starred}) : null),
     [index, active, settings.fuzzy, settings.added, settings.sort, settings.monthFirst, heads], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const busy = useMemo(() => (index ? busyDays(index) : new Set<DayKey>()), [index, settings.monthFirst]); // eslint-disable-line react-hooks/exhaustive-deps
   const stats = useMemo(() => (index ? {...indexStats(index), ink: inkCounts(index)} : null), [index]);
 
-  const go = (q: string, w: When = when, sc: string | null = scope) => {
+  const go = (q: string, w: When = when, sc: string | null = scope, star: boolean = starred) => {
     setQuery(q);
     setMenu(false);
     setFilter('all');
     const t = q.trim();
     if (t) setSettings({...settingsRef.current, recent: [t, ...settingsRef.current.recent.filter(x => x.toLowerCase() !== t.toLowerCase())].slice(0, 8)});
-    if (!t && w.kind === 'all' && !sc) {
+    if (!t && w.kind === 'all' && !sc && !star) {
       setActive(null);
       setError('');
       return;
     }
-    setActive({q, when: w, scope: sc});
+    setActive({q, when: w, scope: sc, starred: star});
     setError('');
   };
   useEffect(() => {
@@ -662,10 +674,15 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
             <Text style={st.ddLabel}>Order</Text>
             <Text style={st.ddValue}>{settings.sort === 'best' ? 'Best match' : 'Newest first'} ⇅</Text>
           </Pressable>
-          <Pressable onPress={() => setSettings({...settings, fuzzy: !settings.fuzzy})} style={st.tick}>
-            <View style={[st.box, settings.fuzzy && {backgroundColor: INK}]}>{settings.fuzzy ? <Text style={{color: '#ffffff', fontSize: 20, fontWeight: '700'}}>✓</Text> : null}</View>
-            <Text style={st.tickText}>Close matches</Text>
-          </Pressable>
+          <Tick on={settings.fuzzy} label="Close matches" onPress={() => setSettings({...settings, fuzzy: !settings.fuzzy})} />
+          <Tick
+            on={starred}
+            label="⛤ Starred pages"
+            onPress={() => {
+              setStarred(!starred);
+              go(query, when, scope, !starred);
+            }}
+          />
         </View>
         {menu && (
           <View style={st.menu}>
@@ -787,7 +804,7 @@ const st = StyleSheet.create({
   dd: {minHeight: 54, borderWidth: 2, borderColor: INK, borderRadius: 12, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, marginRight: 14, marginBottom: 10},
   ddLabel: {fontSize: 19, color: GREY, marginRight: 12},
   ddValue: {fontSize: 20, fontWeight: '700', color: INK},
-  tick: {flexDirection: 'row', alignItems: 'center', minHeight: 54, marginBottom: 10},
+  tick: {flexDirection: 'row', alignItems: 'center', minHeight: 54, marginBottom: 10, marginRight: 22},
   box: {width: 32, height: 32, borderWidth: 2, borderColor: INK, borderRadius: 6, alignItems: 'center', justifyContent: 'center', marginRight: 10},
   tickText: {fontSize: 20, color: INK},
   menu: {borderWidth: 2, borderColor: INK, borderRadius: 12, marginBottom: 12, maxWidth: 460},

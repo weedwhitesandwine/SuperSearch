@@ -58,8 +58,8 @@ import java.util.zip.ZipInputStream;
  */
 public class SuperSearchModule extends ReactContextBaseJavaModule {
     /** Raise when what scanNote / scanMark return changes: only that kind of file is read again. */
-    private static final int NOTE_READER = 2;
-    private static final int MARK_READER = 2;
+    private static final int NOTE_READER = 3;
+    private static final int MARK_READER = 3;
 
     private static final Pattern PAGE = Pattern.compile("<PAGE(\\d+):(\\d+)>");
     private static final Pattern KEYWORDS = Pattern.compile("<KEYWORD_[^:>]*:(\\d+)>");
@@ -248,6 +248,16 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
         return m.find() ? Long.parseLong(m.group(1)) : 0;
     }
 
+    /** Five-point stars drawn on a page: one <FIVESTAR:...> tag each. */
+    private static int stars(String meta) {
+        int n = 0, i = 0;
+        while ((i = meta.indexOf("<FIVESTAR:", i)) >= 0) {
+            n++;
+            i += 10;
+        }
+        return n;
+    }
+
     private static String created(String meta) {
         Matcher id = PAGEID.matcher(meta);
         return id.find() ? id.group(1) : "";
@@ -366,7 +376,7 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
 
     /** A notebook: per page its number (1-based), when it was added ("yyyyMMddHHmmss", local), first and
      *  last written (ms, 0 when the notebook keeps no handwriting data), its recognised handwriting, its
-     *  typed text boxes and whether it is blank; and its keywords with their pages. */
+     *  typed text boxes, its stars and whether it is blank; and its keywords with their pages. */
     @ReactMethod
     public void scanNote(String path, Promise promise) {
         try (RandomAccessFile r = new RandomAccessFile(path, "r")) {
@@ -382,6 +392,7 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
                 m.putString("text", rt > 0 ? recognisedText(block(r, len, rt)) : "");
                 m.putString("boxes", num(TEXTBOX, meta) > 0 && tp > 0 ? textBoxes(block(r, len, tp)) : "");
                 m.putBoolean("blank", tp == 0);
+                m.putInt("stars", stars(meta));
                 double[] d = rf > 0 ? inkDates(block(r, len, rf)) : new double[] {0, 0};
                 m.putDouble("first", d[0]);
                 m.putDouble("last", d[1]);
@@ -414,6 +425,7 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
                 m.putString("boxes", num(TEXTBOX, meta) > 0 && tp > 0 ? textBoxes(block(r, len, tp)) : "");
                 m.putString("sig", Integer.toHexString(meta.hashCode()));
                 m.putBoolean("blank", tp == 0);
+                m.putInt("stars", stars(meta));
                 out.pushMap(m);
             }
             WritableMap res = Arguments.createMap();
