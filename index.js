@@ -1,4 +1,4 @@
-/** Daytrace: find what you wrote on a given day. @format */
+/** SuperSearch: search your Supernote like a search engine, including by day. @format */
 import {AppRegistry, Image} from 'react-native';
 import App from './App';
 import {name as appName} from './app.json';
@@ -8,7 +8,7 @@ AppRegistry.registerComponent(appName, () => App);
 PluginManager.init();
 PluginManager.registerButton(1, ['NOTE', 'DOC'], {
   id: 100,
-  name: 'Daytrace',
+  name: 'SuperSearch',
   icon: Image.resolveAssetSource(require('./assets/icon.png')).uri,
   showType: 1,
 });

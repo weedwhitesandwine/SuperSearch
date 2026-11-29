@@ -1,4 +1,4 @@
-package com.daytrace;
+package com.supersearch;
 
 import com.facebook.react.ReactPackage;
 import com.facebook.react.bridge.NativeModule;
@@ -8,10 +8,10 @@ import com.facebook.react.uimanager.ViewManager;
 import java.util.Collections;
 import java.util.List;
 
-public class DaytracePackage implements ReactPackage {
+public class SuperSearchPackage implements ReactPackage {
     @Override
     public List<NativeModule> createNativeModules(ReactApplicationContext context) {
-        return Collections.singletonList(new DaytraceModule(context));
+        return Collections.singletonList(new SuperSearchModule(context));
     }
 
     @Override

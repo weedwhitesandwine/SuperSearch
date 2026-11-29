@@ -1,5 +1,5 @@
 /**
- * Daytrace's date reading: what someone types in the search box, and a date handwritten at the top of
+ * SuperSearch's date reading: what someone types in the search box, and a date handwritten at the top of
  * a page ("Nov 27th", "27 Nov", "Tuesday 24 November", "2026-11-27", "27/11"). Days are "YYYY-MM-DD"
  * keys in the tablet's own time zone. Slash dates are read day first (27/11), as written in the UK,
  * Europe and Japan's English notes; ISO dates (2026-11-27) are unambiguous.
@@ -55,9 +55,28 @@ const PATTERNS: {re: RegExp; read: (m: RegExpMatchArray) => [number | null, numb
   {re: new RegExp(`\\b(\\d{1,2})${ORD}\\s+(?:of\\s+)?${MON}(?:,?\\s+(\\d{4}))?\\b`, 'i'), read: m => [m[3] ? Number(m[3]) : null, MONTHS.indexOf(m[2].slice(0, 3).toLowerCase()) + 1, Number(m[1])]},
   // Nov 27th, November 27, 2026
   {re: new RegExp(`\\b${MON}\\s+(\\d{1,2})${ORD}(?:,?\\s+(\\d{4}))?\\b`, 'i'), read: m => [m[3] ? Number(m[3]) : null, MONTHS.indexOf(m[1].slice(0, 3).toLowerCase()) + 1, Number(m[2])]},
-  // 27/11, 27/11/2026, 27.11.26 (day first)
-  {re: /\b(\d{1,2})[/.](\d{1,2})(?:[/.](\d{2}|\d{4}))?\b/, read: m => [m[3] ? (m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3])) : null, Number(m[2]), Number(m[1])]},
+  // 27/11, 27/11/2026 (day first)
+  {re: /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?\b/, read: m => [m[3] ? (m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3])) : null, Number(m[2]), Number(m[1])]},
+  // 27.11.26, 27.11.2026 (day first; a year is needed, or "1.5 kg" would be 1 May)
+  {re: /\b(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})\b/, read: m => [m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]), Number(m[2]), Number(m[1])]},
 ];
+
+const ymd = (y: number | null, mo: number, d: number, near: Date) => (y ? key(y, mo, d) : nearestYear(mo, d, near));
+
+/** Every date in a piece of text, in order, read with `near` for a missing year. */
+export function findAllDates(text: string, near: Date): DayKey[] {
+  const found: {at: number; k: DayKey}[] = [];
+  for (const {re, read} of PATTERNS) {
+    const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
+    let m: RegExpExecArray | null;
+    while ((m = g.exec(text))) {
+      const [y, mo, d] = read(m);
+      const k = ymd(y, mo, d, near);
+      if (k) found.push({at: m.index, k});
+    }
+  }
+  return found.sort((a, b) => a.at - b.at).map(f => f.k);
+}
 
 /** The first date in a piece of text, read with `near` for a missing year. */
 export function findDate(text: string, near: Date): DayKey | null {
@@ -111,8 +130,43 @@ export function stampDay(s: string): DayKey | null {
   return /^\d{14}$/.test(s) ? key(Number(s.slice(0, 4)), Number(s.slice(4, 6)), Number(s.slice(6, 8))) : null;
 }
 
-/** A notebook named for its day: the Supernote's own names (20261127_142036), or a date in the name. */
-export function nameDay(name: string): DayKey | null {
-  const m = name.match(/(?:^|\D)(20\d{2})(\d{2})(\d{2})_\d{6}/) || name.match(/(20\d{2})-(\d{2})-(\d{2})/);
-  return m ? key(Number(m[1]), Number(m[2]), Number(m[3])) : null;
+/** A file or folder named for a day: the Supernote's own names (20261127_142036), or a date in the
+ *  name in any form ("nov 21", "nov_21", "21 Nov", "2026-11-21"). No year = the nearest to `near`. */
+export function nameDay(name: string, near: Date = new Date()): DayKey | null {
+  const m = name.match(/(?:^|\D)(20\d{2})(\d{2})(\d{2})_\d{6}/);
+  if (m) return key(Number(m[1]), Number(m[2]), Number(m[3]));
+  return findDate(name.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/_+/g, ' '), near);
+}
+
+/** A search split into a day (if one is in it) and the words left over: "banana nov 21" → 21 Nov +
+ *  "banana". Today, yesterday and weekday names count as days only as whole words. */
+export function splitQuery(q: string, today: Date = new Date()): {day: DayKey | null; rest: string} {
+  const words = q.trim().split(/\s+/).filter(Boolean);
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i].toLowerCase();
+    const isDay = w === 'today' || w === 'yesterday' || DAY_NAMES.some(n => n.toLowerCase() === w);
+    if (isDay) return {day: parseQuery(w, today), rest: [...words.slice(0, i), ...words.slice(i + 1)].join(' ')};
+  }
+  let best: {at: number; len: number; k: DayKey} | null = null;
+  for (const {re, read} of PATTERNS) {
+    const m = q.match(re);
+    if (!m || m.index === undefined) continue;
+    const [y, mo, d] = read(m);
+    const k = ymd(y, mo, d, today);
+    if (k && (!best || m.index < best.at)) best = {at: m.index, len: m[0].length, k};
+  }
+  if (!best) return {day: null, rest: q.trim()};
+  return {day: best.k, rest: (q.slice(0, best.at) + ' ' + q.slice(best.at + best.len)).replace(/\s+/g, ' ').trim()};
+}
+
+/** "21 Nov" (or "21 Nov 2025" when not this year). */
+export function shortDay(k: DayKey, today: Date = new Date()): string {
+  const d = dateOf(k);
+  return `${d.getDate()} ${MONTH_NAMES[d.getMonth()].slice(0, 3)}${d.getFullYear() === today.getFullYear() ? '' : ' ' + d.getFullYear()}`;
+}
+
+export function addDays(k: DayKey, n: number): DayKey {
+  const d = dateOf(k);
+  d.setDate(d.getDate() + n);
+  return keyOf(d);
 }

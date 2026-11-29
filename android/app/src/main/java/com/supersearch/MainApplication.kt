@@ -1,4 +1,4 @@
-package com.daytrace
+package com.supersearch
 
 import android.app.Application
 import com.facebook.react.PackageList
@@ -18,7 +18,7 @@ class MainApplication : Application(), ReactApplication {
       object : DefaultReactNativeHost(this) {
         override fun getPackages(): List<ReactPackage> =
             PackageList(this).packages.apply {
-              add(DaytracePackage())
+              add(SuperSearchPackage())
             }
 
         override fun getJSMainModuleName(): String = "index"

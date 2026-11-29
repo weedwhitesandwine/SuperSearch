@@ -1,5 +1,5 @@
 {
-  "name": "Daytrace",
+  "name": "SuperSearch",
   "version": "1.0.0",
   "private": true,
   "scripts": {
@@ -37,5 +37,5 @@
   "engines": {
     "node": ">=18"
   },
-  "description": "Make notebook covers on a Supernote"
+  "description": "Search your Supernote like a search engine, including by day"
 }

@@ -1,4 +1,4 @@
-package com.daytrace
+package com.supersearch
 
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate

@@ -1,13 +1,13 @@
 {
-  "name": "Daytrace",
-  "pluginKey": "Daytrace",
+  "name": "SuperSearch",
+  "pluginKey": "SuperSearch",
   "pluginID": "nwwnu7l0fp6ahchw",
   "jsMainPath": "index",
   "iconPath": "assets/icon.png",
-  "desc": "Daytrace finds what you wrote on a given day. Type a day (27 Nov, 2026-11-27, yesterday, monday) or tap one on the calendar, and it lists every page in your notebooks connected with that day: pages where you wrote that date at the top, notebooks named for that day, pages you wrote on that day, and pages added that day. Tap a page to open it there.\n\nIt reads the dates the Supernote keeps inside each notebook. Real-time recognition notebooks know when you wrote; standard notebooks only know when each page was added. Settings explains what it can and can't see.\n\nOpen it from the plugin button in the toolbar of a note or document. Needs permission to read your notebooks; it never changes them. No internet.",
+  "desc": "SuperSearch searches your Supernote like a search engine, and finds what you wrote on any day.\n\nType words, a file name or a day. Results come in order: folders, files by name (notes, PDFs, books and pictures), then pages with the words inside them: your handwriting in real-time recognition notebooks, typed text boxes, keywords, and your writing on PDFs and books. Type a day (nov 21, 21/11, yesterday, monday) or tap one on the calendar to see files named for it, every page written or added that day with why it matched, and pages that mention it. Words and a day together (banana nov 21) find pages from that day with those words. The When menu limits any search to the last week, the last month or dates you choose, and Close matches finds words the recognition slightly misread. Tap a result to open it at that page.\n\nOpen it from the plugin button in the toolbar of a note or document. Needs permission to read your files; it never changes them. No internet.",
   "author": "weedwhitesandwine",
   "versionName": "1.0.0",
-  "versionCode": "1",
+  "versionCode": "2",
   "uses-permissions": [
     "plugin.permission.FILE:READ"
   ]
