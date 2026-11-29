@@ -1,7 +1,9 @@
 package com.supersearch;
 
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.Promise;
@@ -24,8 +26,13 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -33,19 +40,27 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * SuperSearch's native side: lists every folder and file in the shared folders, and reads, page by
- * page, what a .note or .mark file keeps without showing it. Read only: files are never changed.
+ * SuperSearch's native side: lists every folder and file in the shared folders and on SD cards, and
+ * reads, page by page, what a .note or .mark file keeps without showing it. Read only: files are
+ * never changed.
  *
  * A .note (or a PDF's .mark) file ends with the address of its footer; the footer lists each page's
- * metadata block (<PAGEn:address>; in a .mark, n is the PDF page) and each keyword's block
+ * metadata block (<PAGEn:address>; in a .mark, n is the document's own page) and each keyword's block
  * (<KEYWORD_...:address>). Each block is a 4-byte little-endian length followed by its bytes. A page's
- * metadata has its ID (P + the date and time it was added, local time), and in a real-time
- * recognition notebook the recognised text (RECOGNTEXT: base64 JSON) and the MyScript iink data
- * (RECOGNFILE: a zip whose meta.json files hold, in UTC, when the page's handwriting was first
- * recognised and when it last changed). Typed text boxes are records of base64 fields, comma
- * separated, inside the page's TOTALPATH block; field 12 is the text.
+ * metadata has its ID (P + the date and time it was added, local time), its drawn content
+ * (<TOTALPATH:address>, 0 when the page is blank), and in a real-time recognition notebook the
+ * recognised text (RECOGNTEXT: base64 JSON) and the MyScript iink data (RECOGNFILE: a zip whose
+ * meta.json files hold, in UTC, when the handwriting was first recognised and when it last changed).
+ * Typed text boxes are records of 19 comma-separated base64 fields inside the TOTALPATH block;
+ * field 12 is the text.
+ *
+ * Shared with SuperHubOne (copied by its tools/sync-supersearch.sh): change it here.
  */
 public class SuperSearchModule extends ReactContextBaseJavaModule {
+    /** Raise when what scanNote / scanMark return changes: only that kind of file is read again. */
+    private static final int NOTE_READER = 2;
+    private static final int MARK_READER = 2;
+
     private static final Pattern PAGE = Pattern.compile("<PAGE(\\d+):(\\d+)>");
     private static final Pattern KEYWORDS = Pattern.compile("<KEYWORD_[^:>]*:(\\d+)>");
     private static final Pattern KWPAGE = Pattern.compile("<KEYWORDPAGE:(\\d+)>");
@@ -55,12 +70,19 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
     private static final Pattern RFILE = Pattern.compile("<RECOGNFILE:(\\d+)>");
     private static final Pattern TOTALPATH = Pattern.compile("<TOTALPATH:(\\d+)>");
     private static final Pattern TEXTBOX = Pattern.compile("<PAGETEXTBOX:(\\d+)>");
-    // 19 fields; the last one is followed by a comma too on 3.31 firmware, so it is optional here
-    private static final Pattern BOXREC = Pattern.compile("(?:[A-Za-z0-9+/]++=*+,){18,}+(?:[A-Za-z0-9+/]++=*+)?");
+    /** A text-box record: exactly 19 fields (on 3.31 firmware a comma follows the last one too). */
+    private static final Pattern BOXREC = Pattern.compile("(?:[A-Za-z0-9+/]++=*+,){18}+[A-Za-z0-9+/]++=*+");
     private static final Pattern CREATED = Pattern.compile("\"creationDate\"\\s*:\\s*\"([^\"]+)\"");
     private static final Pattern MODIFIED = Pattern.compile("\"lastModificationDate\"\\s*:\\s*\"([^\"]+)\"");
     private static final int TEXT_MAX = 20000;
-    private static final int MAX_ENTRIES = 40000;
+    private static final int MAX_ENTRIES = 60000;
+    /** Folders on an SD card that are never the user's own. */
+    private static final Pattern SD_SYSTEM = Pattern.compile("^(Android|LOST\\.DIR|System Volume Information|\\$RECYCLE\\.BIN)$", Pattern.CASE_INSENSITIVE);
+    private static final ThreadLocal<SimpleDateFormat> UTC = ThreadLocal.withInitial(() -> {
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
+        f.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return f;
+    });
 
     public SuperSearchModule(ReactApplicationContext context) {
         super(context);
@@ -69,6 +91,14 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
     @Override
     public String getName() {
         return "SuperSearchNative";
+    }
+
+    @Override
+    public Map<String, Object> getConstants() {
+        Map<String, Object> c = new HashMap<>();
+        c.put("NOTE_READER", NOTE_READER);
+        c.put("MARK_READER", MARK_READER);
+        return c;
     }
 
     // ------------------------------------------------------------------ files
@@ -99,6 +129,7 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
         }
     }
 
+    /** Write a file whole: into a temporary file first, then renamed over the old one. */
     @ReactMethod
     public void writeText(String path, String text, Promise promise) {
         try {
@@ -111,7 +142,7 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
             }
             if (!tmp.renameTo(f)) {
                 f.delete();
-                tmp.renameTo(f);
+                if (!tmp.renameTo(f)) throw new Exception("could not replace " + path);
             }
             promise.resolve(true);
         } catch (Exception e) {
@@ -119,32 +150,67 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
         }
     }
 
-    /** Every folder and file under the roots (hidden ones and Android/ skipped): path, folder or not,
-     *  modified time, size. */
+    /** SD cards, e.g. ["/storage/1C04-5DD5"] ([] when none). The plugin host's view of /storage does
+     *  not list them, so ask Android: its storage volumes, and each volume's app folder cut at /Android/. */
     @ReactMethod
-    public void listAll(ReadableArray roots, Promise promise) {
+    public void storageVolumes(Promise promise) {
+        LinkedHashSet<String> roots = new LinkedHashSet<>();
+        Context ctx = getReactApplicationContext();
+        try {
+            android.os.storage.StorageManager sm = (android.os.storage.StorageManager) ctx.getSystemService(Context.STORAGE_SERVICE);
+            if (sm != null && Build.VERSION.SDK_INT >= 30) {
+                for (android.os.storage.StorageVolume v : sm.getStorageVolumes()) {
+                    File d = v.isPrimary() ? null : v.getDirectory();
+                    if (d != null) roots.add(d.getAbsolutePath());
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            File[] dirs = ctx.getExternalFilesDirs(null);
+            if (dirs != null)
+                for (File f : dirs) {
+                    if (f == null) continue;
+                    String p = f.getAbsolutePath();
+                    int i = p.indexOf("/Android/");
+                    if (!p.startsWith("/storage/emulated/") && i > 0) roots.add(p.substring(0, i));
+                }
+        } catch (Throwable ignored) {
+        }
         WritableArray out = Arguments.createArray();
-        int[] n = {0};
-        for (int i = 0; i < roots.size(); i++) walk(new File(roots.getString(i)), out, 0, n);
+        for (String r : roots) if (new File(r).canRead()) out.pushString(r);
         promise.resolve(out);
     }
 
-    private void walk(File dir, WritableArray out, int depth, int[] n) {
+    /** Every folder and file under the roots, as one line each: "d|f <tab> modified <tab> size <tab> path".
+     *  Hidden ones, the folders in `skip`, and an SD card's system folders are left out. One string
+     *  instead of thousands of objects keeps the hand-over to the search quick. */
+    @ReactMethod
+    public void listAll(ReadableArray roots, ReadableArray skip, Promise promise) {
+        Set<String> skipped = new HashSet<>();
+        for (int i = 0; i < skip.size(); i++) skipped.add(skip.getString(i));
+        StringBuilder sb = new StringBuilder(1 << 16);
+        int[] n = {0};
+        for (int i = 0; i < roots.size(); i++) {
+            String root = roots.getString(i);
+            walk(new File(root), sb, 0, n, skipped, !root.startsWith("/storage/emulated/"));
+        }
+        promise.resolve(sb.toString());
+    }
+
+    private void walk(File dir, StringBuilder sb, int depth, int[] n, Set<String> skipped, boolean sd) {
         File[] fs = dir.listFiles();
         if (fs == null || depth > 14) return;
         for (File f : fs) {
             if (n[0] >= MAX_ENTRIES) return;
             String name = f.getName();
-            if (name.startsWith(".") || (depth == 0 && name.equals("Android"))) continue;
+            if (name.startsWith(".") || (depth == 0 && (name.equals("Android") || (sd && SD_SYSTEM.matcher(name).matches())))) continue;
+            String path = f.getAbsolutePath();
+            if (skipped.contains(path)) continue;
             boolean isDir = f.isDirectory();
-            WritableMap m = Arguments.createMap();
-            m.putString("path", f.getAbsolutePath());
-            m.putBoolean("dir", isDir);
-            m.putDouble("mtime", (double) f.lastModified());
-            m.putDouble("size", isDir ? 0 : (double) f.length());
-            out.pushMap(m);
+            sb.append(isDir ? 'd' : 'f').append('\t').append(f.lastModified()).append('\t').append(isDir ? 0 : f.length()).append('\t').append(path).append('\n');
             n[0]++;
-            if (isDir) walk(f, out, depth + 1, n);
+            if (isDir) walk(f, sb, depth + 1, n, skipped, sd);
         }
     }
 
@@ -153,13 +219,13 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
         return (b[0] & 0xffL) | ((b[1] & 0xffL) << 8) | ((b[2] & 0xffL) << 16) | ((b[3] & 0xffL) << 24);
     }
 
-    private static byte[] block(RandomAccessFile r, long addr) throws Exception {
-        if (addr <= 0 || addr + 4 > r.length()) return new byte[0];
+    private static byte[] block(RandomAccessFile r, long len, long addr) throws Exception {
+        if (addr <= 0 || addr + 4 > len) return new byte[0];
         r.seek(addr);
         byte[] lb = new byte[4];
         r.readFully(lb);
         long n = u32(lb);
-        if (n <= 0 || addr + 4 + n > r.length()) return new byte[0];
+        if (n <= 0 || addr + 4 + n > len) return new byte[0];
         byte[] b = new byte[(int) n];
         r.readFully(b);
         return b;
@@ -169,50 +235,64 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
         return new String(b, StandardCharsets.ISO_8859_1);
     }
 
-    private static String footer(RandomAccessFile r) throws Exception {
-        long len = r.length();
+    private static String footer(RandomAccessFile r, long len) throws Exception {
         if (len < 8) return "";
         r.seek(len - 4);
         byte[] tail = new byte[4];
         r.readFully(tail);
-        return latin1(block(r, u32(tail)));
+        return latin1(block(r, len, u32(tail)));
+    }
+
+    private static long num(Pattern p, String s) {
+        Matcher m = p.matcher(s);
+        return m.find() ? Long.parseLong(m.group(1)) : 0;
+    }
+
+    private static String created(String meta) {
+        Matcher id = PAGEID.matcher(meta);
+        return id.find() ? id.group(1) : "";
     }
 
     /** "2026-11-27 06:11:48.434049" (UTC) -> milliseconds, or 0. */
     private static double utcMillis(String s) {
         try {
-            SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT);
-            f.setTimeZone(TimeZone.getTimeZone("UTC"));
-            Date d = f.parse(s.length() > 19 ? s.substring(0, 19) : s);
+            Date d = UTC.get().parse(s.length() > 19 ? s.substring(0, 19) : s);
             return d == null ? 0 : (double) d.getTime();
         } catch (Exception e) {
             return 0;
         }
     }
 
-    /** The recognised handwriting of a page, as plain text (the text elements' labels). */
-    private static String recognisedText(byte[] b64) {
-        try {
-            byte[] json = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
-            JSONObject o = new JSONObject(new String(json, StandardCharsets.UTF_8));
-            JSONArray els = o.optJSONArray("elements");
-            if (els == null) return "";
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < els.length() && sb.length() < TEXT_MAX; i++) {
-                JSONObject e = els.optJSONObject(i);
-                if (e == null || !"Text".equals(e.optString("type"))) continue;
-                if (sb.length() > 0) sb.append('\n');
-                sb.append(e.optString("label", ""));
-            }
+    /** Lines joined with new lines, cut at TEXT_MAX. */
+    private static final class Lines {
+        final StringBuilder sb = new StringBuilder();
+
+        boolean full() {
+            return sb.length() >= TEXT_MAX;
+        }
+
+        void add(String s) {
+            if (s.isEmpty() || full()) return;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(s);
+        }
+
+        String text() {
             return sb.length() > TEXT_MAX ? sb.substring(0, TEXT_MAX) : sb.toString();
-        } catch (Exception e) {
-            return "";
         }
     }
 
-    private static String b64text(String s) {
+    /** The recognised handwriting of a page, as plain text (the text elements' labels). */
+    private static String recognisedText(byte[] b64) {
         try {
-            return new String(android.util.Base64.decode(s, android.util.Base64.DEFAULT), StandardCharsets.UTF_8);
+            JSONObject o = new JSONObject(new String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), StandardCharsets.UTF_8));
+            JSONArray els = o.optJSONArray("elements");
+            Lines out = new Lines();
+            for (int i = 0; els != null && i < els.length() && !out.full(); i++) {
+                JSONObject e = els.optJSONObject(i);
+                if (e != null && "Text".equals(e.optString("type"))) out.add(e.optString("label", ""));
+            }
+            return out.text();
         } catch (Exception e) {
             return "";
         }
@@ -220,17 +300,18 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
 
     /** The typed text boxes of a page, one per line. */
     private static String textBoxes(byte[] totalPath) {
-        StringBuilder sb = new StringBuilder();
+        Lines out = new Lines();
         Matcher m = BOXREC.matcher(latin1(totalPath));
-        while (m.find() && sb.length() < TEXT_MAX) {
+        while (m.find() && !out.full()) {
             String[] f = m.group().split(",");
             if (f.length < 19) continue;
-            String t = b64text(f[12]);
-            if (t.isEmpty() || t.equals("none")) continue;
-            if (sb.length() > 0) sb.append('\n');
-            sb.append(t);
+            try {
+                String t = new String(android.util.Base64.decode(f[12], android.util.Base64.DEFAULT), StandardCharsets.UTF_8);
+                if (!t.equals("none")) out.add(t);
+            } catch (Exception ignored) {
+            }
         }
-        return sb.length() > TEXT_MAX ? sb.substring(0, TEXT_MAX) : sb.toString();
+        return out.text();
     }
 
     /** When a page's handwriting was first recognised and when it last changed, from its iink zip. */
@@ -251,102 +332,106 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
                     if (t > 0 && (first == 0 || t < first)) first = t;
                 }
                 Matcher m = MODIFIED.matcher(s);
-                if (m.find()) {
-                    double t = utcMillis(m.group(1));
-                    if (t > last) last = t;
-                }
+                if (m.find()) last = Math.max(last, utcMillis(m.group(1)));
             }
         } catch (Exception ignored) {
         }
         return new double[] {first, last};
     }
 
-    private static long num(Matcher m) {
-        return m.find() ? Long.parseLong(m.group(1)) : 0;
+    /** The pages listed in a footer, in page order: [number, metadata address]. */
+    private static List<long[]> pages(String foot) {
+        List<long[]> pages = new ArrayList<>();
+        Matcher pm = PAGE.matcher(foot);
+        while (pm.find()) pages.add(new long[] {Long.parseLong(pm.group(1)), Long.parseLong(pm.group(2))});
+        pages.sort((a, b) -> Long.compare(a[0], b[0]));
+        return pages;
+    }
+
+    private static WritableArray keywords(RandomAccessFile r, long len, String foot) throws Exception {
+        WritableArray kws = Arguments.createArray();
+        Matcher km = KEYWORDS.matcher(foot);
+        while (km.find()) {
+            String k = new String(block(r, len, Long.parseLong(km.group(1))), StandardCharsets.UTF_8);
+            Matcher kp = KWPAGE.matcher(k), kt = KWTEXT.matcher(k);
+            if (kp.find() && kt.find() && !kt.group(1).trim().isEmpty()) {
+                WritableMap e = Arguments.createMap();
+                e.putInt("p", Integer.parseInt(kp.group(1)));
+                e.putString("kw", kt.group(1).trim());
+                kws.pushMap(e);
+            }
+        }
+        return kws;
     }
 
     /** A notebook: per page its number (1-based), when it was added ("yyyyMMddHHmmss", local), first and
-     *  last written (ms, 0 when the notebook keeps no handwriting data), its recognised handwriting and
-     *  its typed text boxes; and its keywords with their pages. */
+     *  last written (ms, 0 when the notebook keeps no handwriting data), its recognised handwriting, its
+     *  typed text boxes and whether it is blank; and its keywords with their pages. */
     @ReactMethod
     public void scanNote(String path, Promise promise) {
-        WritableMap res = Arguments.createMap();
-        WritableArray out = Arguments.createArray();
-        WritableArray kws = Arguments.createArray();
         try (RandomAccessFile r = new RandomAccessFile(path, "r")) {
-            String foot = footer(r);
-            List<long[]> pages = new ArrayList<>();
-            Matcher pm = PAGE.matcher(foot);
-            while (pm.find()) pages.add(new long[] {Long.parseLong(pm.group(1)), Long.parseLong(pm.group(2))});
-            pages.sort((a, b) -> Long.compare(a[0], b[0]));
-            for (long[] pg : pages) {
-                String meta = latin1(block(r, pg[1]));
+            long len = r.length();
+            String foot = footer(r, len);
+            WritableArray out = Arguments.createArray();
+            for (long[] pg : pages(foot)) {
+                String meta = latin1(block(r, len, pg[1]));
                 WritableMap m = Arguments.createMap();
                 m.putInt("p", (int) pg[0]);
-                Matcher id = PAGEID.matcher(meta);
-                m.putString("created", id.find() ? id.group(1) : "");
-                long rt = num(RTEXT.matcher(meta));
-                m.putString("text", rt > 0 ? recognisedText(block(r, rt)) : "");
-                long tb = num(TEXTBOX.matcher(meta)), tp = num(TOTALPATH.matcher(meta));
-                m.putString("boxes", tb > 0 && tp > 0 ? textBoxes(block(r, tp)) : "");
-                double first = 0, last = 0;
-                long rf = num(RFILE.matcher(meta));
-                if (rf > 0) {
-                    double[] d = inkDates(block(r, rf));
-                    first = d[0];
-                    last = d[1];
-                }
-                m.putDouble("first", first);
-                m.putDouble("last", last);
+                m.putString("created", created(meta));
+                long rt = num(RTEXT, meta), tp = num(TOTALPATH, meta), rf = num(RFILE, meta);
+                m.putString("text", rt > 0 ? recognisedText(block(r, len, rt)) : "");
+                m.putString("boxes", num(TEXTBOX, meta) > 0 && tp > 0 ? textBoxes(block(r, len, tp)) : "");
+                m.putBoolean("blank", tp == 0);
+                double[] d = rf > 0 ? inkDates(block(r, len, rf)) : new double[] {0, 0};
+                m.putDouble("first", d[0]);
+                m.putDouble("last", d[1]);
                 out.pushMap(m);
             }
-            Matcher km = KEYWORDS.matcher(foot);
-            while (km.find()) {
-                String k = new String(block(r, Long.parseLong(km.group(1))), StandardCharsets.UTF_8);
-                Matcher kp = KWPAGE.matcher(k), kt = KWTEXT.matcher(k);
-                if (kp.find() && kt.find() && !kt.group(1).trim().isEmpty()) {
-                    WritableMap e = Arguments.createMap();
-                    e.putInt("p", Integer.parseInt(kp.group(1)));
-                    e.putString("kw", kt.group(1).trim());
-                    kws.pushMap(e);
-                }
-            }
+            WritableMap res = Arguments.createMap();
             res.putArray("pages", out);
-            res.putArray("kws", kws);
+            res.putArray("kws", keywords(r, len, foot));
             promise.resolve(res);
         } catch (Exception e) {
             promise.reject("SCAN_FAILED", e.getClass().getSimpleName() + ": " + e.getMessage(), e);
         }
     }
 
-    /** A PDF's or book's .mark file: the pages written on (the document's own page numbers, 1-based) and
-     *  when writing on each was started ("yyyyMMddHHmmss", local). */
+    /** A PDF's or book's .mark file: per page written on (the document's own page number, 1-based) when
+     *  writing on it was started, its typed text boxes, and a signature that changes whenever the page
+     *  does (its metadata names where its content is stored); and its keywords. */
     @ReactMethod
     public void scanMark(String path, Promise promise) {
-        WritableArray out = Arguments.createArray();
         try (RandomAccessFile r = new RandomAccessFile(path, "r")) {
-            Matcher pm = PAGE.matcher(footer(r));
-            while (pm.find()) {
-                String meta = latin1(block(r, Long.parseLong(pm.group(2))));
+            long len = r.length();
+            String foot = footer(r, len);
+            WritableArray out = Arguments.createArray();
+            for (long[] pg : pages(foot)) {
+                String meta = latin1(block(r, len, pg[1]));
+                long tp = num(TOTALPATH, meta);
                 WritableMap m = Arguments.createMap();
-                m.putInt("p", Integer.parseInt(pm.group(1)));
-                Matcher id = PAGEID.matcher(meta);
-                m.putString("created", id.find() ? id.group(1) : "");
+                m.putInt("p", (int) pg[0]);
+                m.putString("created", created(meta));
+                m.putString("boxes", num(TEXTBOX, meta) > 0 && tp > 0 ? textBoxes(block(r, len, tp)) : "");
+                m.putString("sig", Integer.toHexString(meta.hashCode()));
+                m.putBoolean("blank", tp == 0);
                 out.pushMap(m);
             }
-            promise.resolve(out);
+            WritableMap res = Arguments.createMap();
+            res.putArray("pages", out);
+            res.putArray("kws", keywords(r, len, foot));
+            promise.resolve(res);
         } catch (Exception e) {
             promise.reject("SCAN_FAILED", e.getClass().getSimpleName() + ": " + e.getMessage(), e);
         }
     }
 
     // ------------------------------------------------------------------ opening
-    private void start(String pkg, String cls, String key, String value, Promise promise) {
+    private void start(String pkg, String cls, String key, String value, boolean folder, Promise promise) {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setComponent(new ComponentName(pkg, cls));
             intent.putExtra(key, value);
-            if (key.equals("folder_path")) intent.putExtra("source_type", 2);
+            if (folder) intent.putExtra("source_type", 2);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getReactApplicationContext().startActivity(intent);
             promise.resolve(true);
@@ -358,12 +443,12 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
     /** Open the Supernote's file manager in a folder. */
     @ReactMethod
     public void openFolder(String path, Promise promise) {
-        start("com.ratta.supernote.inbox", "com.ratta.supernote.explorer.FileManagerMainActivity", "folder_path", path, promise);
+        start("com.ratta.supernote.inbox", "com.ratta.supernote.explorer.FileManagerMainActivity", "folder_path", path, true, promise);
     }
 
-    /** Open a document in the Supernote's document viewer (when the plugin API can't). */
+    /** Open a document (TXT, or anything the plugin API can't open) in the Supernote's document viewer. */
     @ReactMethod
     public void openDocument(String path, Promise promise) {
-        start("com.supernote.document", "com.supernote.document.MainActivity", "file_path", path, promise);
+        start("com.supernote.document", "com.supernote.document.MainActivity", "file_path", path, false, promise);
     }
 }

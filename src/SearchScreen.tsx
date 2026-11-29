@@ -1,32 +1,42 @@
 /**
- * SuperSearch's screen: one search box for words, a file name or a day, a When menu, a Close matches
- * tick box, then results in this order: folders, files by name, pages with the words inside them (or,
- * for a day, the pages from that day), writing on PDFs, pages that mention the day, keywords, headings.
- * With nothing typed: recent searches and a month calendar with a dot on each day that has writing.
+ * SuperSearch's screen: one search box for words, a file name or a day; When (a time to search in),
+ * Best match / Newest first and Close matches; then results in this order: folders, files by name,
+ * pages with the words inside them (or, for a day, the pages from that day), writing on PDFs, pages
+ * that mention the day, keywords and headings. With nothing typed: recent searches and a month
+ * calendar with a dot on each day that has writing.
  *
- * Shared with SuperHubOne (a copy in its src/supersearch/, made by tools/sync-supersearch.sh).
+ * Shared with SuperHubOne (copied by its tools/sync-supersearch.sh): change it here.
  */
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
-import {PluginManager} from 'sn-plugin-lib';
+import {PluginManager, PluginNoteAPI} from 'sn-plugin-lib';
 
-import {addDays, dateOf, DayKey, keyOf, longDay, MONTH_NAMES, splitQuery} from './dates';
+import {addDays, DayKey, firstOfMonth, keyOf, longDay, MONTH_NAMES, shortDay, splitQuery} from './dates';
 import {
   busyDays,
   countOf,
+  currentFile,
   DEFAULT_SETTINGS,
   FileHit,
+  Filter,
   Index,
   indexStats,
+  inkCounts,
+  isNote,
+  KIND_FILTER,
   ListHit,
   loadIndex,
   loadSettings,
   NameHit,
+  openHow,
+  ordered,
+  parentOf,
   Results,
   saveSettings,
   search,
   Seg,
   Settings,
+  snippet,
   updateIndex,
   When,
 } from './engine';
@@ -35,23 +45,27 @@ const INK = '#000000';
 const GREY = '#555555';
 const LINE = '#bbbbbb';
 const SHOW = 20;
+const PAGES_SHOWN = 5;
 
 export interface SearchScreenProps {
   /** Leave the plugin. */
   onClose: () => void;
   /** Back to the page that opened it (SuperHubOne's home screen). */
   onBack?: () => void;
-  /** Open a note or document at a page (1-based; 0 = where it was left). */
+  /** Open a notebook or document at a page (1-based; 0 = where it was left). */
   openFile: (path: string, page: number) => void;
+  /** Open a file the plugin API can't (TXT) in the document viewer. */
+  openDocument: (path: string) => void;
   openFolder: (path: string) => void;
   /** Headings already read by the host plugin, to search too. */
   headings?: () => Promise<ListHit[]>;
+  /** Save the open notebook before reading it, so writing not saved yet is found. SuperHubOne
+   *  leaves this off: a save brings the notebook's editor forward under it. */
+  saveOpenNote?: boolean;
   version: string;
-  /** "SuperSearch … · MIT licence · github…" line in the settings. */
+  /** "MIT licence · github…" line in the settings. */
   credit: string;
 }
-
-type Filter = 'all' | 'folders' | 'notes' | 'docs' | 'pictures' | 'pages';
 
 async function grant(): Promise<boolean> {
   const p = 'plugin.permission.FILE:READ';
@@ -64,24 +78,25 @@ async function grant(): Promise<boolean> {
   }
 }
 
-const whenLabel = (w: When) =>
-  w.kind === 'all' ? 'All time' : w.kind === 'week' ? 'Last week' : w.kind === 'month' ? 'Last month' : `${short(w.from)} – ${short(w.to)}`;
-function short(k: DayKey): string {
-  const d = dateOf(k);
-  return `${d.getDate()} ${MONTH_NAMES[d.getMonth()].slice(0, 3)}${d.getFullYear() === new Date().getFullYear() ? '' : ' ' + d.getFullYear()}`;
-}
-const dayText = (k: DayKey) => {
-  const d = dateOf(k);
-  return `${d.getDate()} ${MONTH_NAMES[d.getMonth()].slice(0, 3)} ${d.getFullYear()}`;
-};
+const whenLabel = (w: When) => (w.kind === 'all' ? 'All time' : w.kind === 'week' ? 'Last week' : w.kind === 'month' ? 'Last month' : `${shortDay(w.from)} – ${shortDay(w.to)}`);
+const pl = (n: number, w: string) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
+const minutes = (ms: number) => (ms < 90000 ? `about ${Math.max(1, Math.round(ms / 1000))} seconds` : `about ${Math.round(ms / 60000)} minutes`);
 
 // ------------------------------------------------------------------ small parts
-function Btn({label, onPress, primary, on, small}: {label: string; onPress: () => void; primary?: boolean; on?: boolean; small?: boolean}) {
-  const filled = primary || on;
+function Btn({label, onPress, filled, small}: {label: string; onPress: () => void; filled?: boolean; small?: boolean}) {
   return (
     <Pressable onPress={onPress} style={[st.btn, small && st.btnSmall, filled && {backgroundColor: INK}]}>
       <Text style={[st.btnText, small && {fontSize: 19}, filled && {color: '#ffffff'}]}>{label}</Text>
     </Pressable>
+  );
+}
+
+function YesNo({value, onChange, yes = 'Yes', no = 'No'}: {value: boolean; onChange: (v: boolean) => void; yes?: string; no?: string}) {
+  return (
+    <View style={st.rowWrap}>
+      <Btn label={yes} filled={value} onPress={() => onChange(true)} />
+      <Btn label={no} filled={!value} onPress={() => onChange(false)} />
+    </View>
   );
 }
 
@@ -131,14 +146,14 @@ function Snip({segs}: {segs: Seg[]}) {
 }
 
 /** A month to tap a day in (or, choosing dates, a span). A dot marks each day that has writing. */
-function MonthCalendar({month, setMonth, picked, until, busy, onPick}: {month: Date; setMonth: (d: Date) => void; picked: DayKey | null; until?: DayKey | null; busy: Set<DayKey>; onPick: (k: DayKey) => void}) {
+function MonthCalendar({month, setMonth, from, to, busy, onPick}: {month: Date; setMonth: (d: Date) => void; from?: DayKey | null; to?: DayKey | null; busy: Set<DayKey>; onPick: (k: DayKey) => void}) {
   const y = month.getFullYear(), m = month.getMonth();
   const lead = (new Date(y, m, 1).getDay() + 6) % 7;
   const days = new Date(y, m + 1, 0).getDate();
   const cells: (number | null)[] = [...Array(lead).fill(null), ...Array.from({length: days}, (_, i) => i + 1)];
   while (cells.length % 7) cells.push(null);
   const today = keyOf(new Date());
-  const lo = picked && until ? (picked < until ? picked : until) : picked, hi = picked && until ? (picked < until ? until : picked) : picked;
+  const span = from ? ordered(from, to ?? from) : null;
   return (
     <View style={st.cal}>
       <View style={st.calHead}>
@@ -160,7 +175,7 @@ function MonthCalendar({month, setMonth, picked, until, busy, onPick}: {month: D
           {cells.slice(w * 7, w * 7 + 7).map((d, i) => {
             if (!d) return <View key={i} style={st.calCell} />;
             const k = keyOf(new Date(y, m, d));
-            const on = !!lo && !!hi && k >= lo && k <= hi;
+            const on = !!span && k >= span.from && k <= span.to;
             return (
               <Pressable key={i} onPress={() => onPick(k)} style={[st.calCell, on && {backgroundColor: INK}, k === today && !on && {borderWidth: 2, borderColor: INK}]}>
                 <Text style={[st.calNum, on && {color: '#ffffff'}]}>{d}</Text>
@@ -176,28 +191,33 @@ function MonthCalendar({month, setMonth, picked, until, busy, onPick}: {month: D
 
 const GLYPH: Record<string, string> = {folder: '▭', note: '▤', doc: '▦', picture: '▧', other: '◇'};
 
-function NameRow({h, onPress}: {h: NameHit; onPress: () => void}) {
+function NameRow({h, onPress, onScope}: {h: NameHit; onPress: () => void; onScope?: () => void}) {
   return (
-    <Pressable onPress={onPress} style={st.row}>
-      {h.kind === 'picture' ? (
-        <Image source={{uri: 'file://' + h.path}} style={st.thumb} resizeMode="cover" resizeMethod="resize" fadeDuration={0} />
-      ) : (
-        <Text style={st.ic}>{GLYPH[h.kind]}</Text>
-      )}
-      <View style={{flex: 1}}>
-        <Text style={[st.rowName, h.exact && {fontWeight: '700'}]} numberOfLines={1}>
-          {h.name}
-        </Text>
-        <Text style={st.rowPath} numberOfLines={1}>
-          {h.folder}
-          {h.why ? ` · ${h.why}` : ''}
-        </Text>
-      </View>
-    </Pressable>
+    <View style={st.row}>
+      <Pressable onPress={onPress} style={{flex: 1, flexDirection: 'row', alignItems: 'center'}}>
+        {h.kind === 'picture' ? (
+          <Image source={{uri: 'file://' + h.path}} style={st.thumb} resizeMode="cover" resizeMethod="resize" fadeDuration={0} />
+        ) : (
+          <Text style={st.ic}>{GLYPH[h.kind]}</Text>
+        )}
+        <View style={{flex: 1}}>
+          <Text style={[st.rowName, h.rank === 0 && {fontWeight: '700'}]} numberOfLines={1}>
+            {h.name}
+          </Text>
+          <Text style={st.rowPath} numberOfLines={1}>
+            {h.folder}
+            {h.why ? ` · ${h.why}` : ''}
+          </Text>
+        </View>
+      </Pressable>
+      {onScope ? <Btn small label="Search in here" onPress={onScope} /> : null}
+    </View>
   );
 }
 
-function FileCard({h, onOpen}: {h: FileHit; onOpen: (p: number) => void}) {
+function FileCard({h, res, onOpen}: {h: FileHit; res: Results; onOpen: (p: number) => void}) {
+  const [all, setAll] = useState(false);
+  const pages = all ? h.pages : h.pages.slice(0, PAGES_SHOWN);
   return (
     <View style={st.card}>
       <Pressable onPress={() => onOpen(0)}>
@@ -207,7 +227,7 @@ function FileCard({h, onOpen}: {h: FileHit; onOpen: (p: number) => void}) {
           {h.note ? ` · ${h.note}` : ''}
         </Text>
       </Pressable>
-      {h.pages.map(pg => (
+      {pages.map(pg => (
         <Pressable key={pg.p} onPress={() => onOpen(pg.p)} style={st.pageRow}>
           <View style={{flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap'}}>
             <Text style={st.pageNo}>Page {pg.p}</Text>
@@ -218,9 +238,14 @@ function FileCard({h, onOpen}: {h: FileHit; onOpen: (p: number) => void}) {
             ))}
             {pg.close ? <Text style={st.why}>Close match</Text> : null}
           </View>
-          <Snip segs={pg.snip} />
+          <Snip segs={snippet(pg.body, res.match, res.dayWords)} />
         </Pressable>
       ))}
+      {h.pages.length > PAGES_SHOWN && !all ? (
+        <Pressable onPress={() => setAll(true)} style={st.pageRow}>
+          <Text style={st.more}>{pl(h.pages.length - PAGES_SHOWN, 'more page')}</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -228,80 +253,66 @@ function FileCard({h, onOpen}: {h: FileHit; onOpen: (p: number) => void}) {
 /** A list that shows its first 20 and a "Show all" button. */
 function More<T>({items, render}: {items: T[]; render: (t: T, i: number) => React.ReactNode}) {
   const [all, setAll] = useState(false);
-  const list = all ? items : items.slice(0, SHOW);
   return (
     <View>
-      {list.map(render)}
+      {(all ? items : items.slice(0, SHOW)).map(render)}
       {items.length > SHOW && !all ? (
         <Pressable onPress={() => setAll(true)} style={{paddingVertical: 12}}>
-          <Text style={[st.p, {color: INK, fontWeight: '600', textDecorationLine: 'underline', marginBottom: 0}]}>Show all {items.length}</Text>
+          <Text style={st.more}>Show all {items.length.toLocaleString()}</Text>
         </Pressable>
       ) : null}
     </View>
   );
 }
 
+function Section<T>({title, right, items, render}: {title: string; right: string; items: T[]; render: (t: T, i: number) => React.ReactNode}) {
+  if (!items.length) return null;
+  return (
+    <>
+      <Label left={title} right={right} />
+      <More items={items} render={render} />
+    </>
+  );
+}
+
 // ------------------------------------------------------------------ results
-function ResultList({res, filter, props}: {res: Results; filter: Filter; props: SearchScreenProps}) {
+function ResultList({res, filter, open, onScope}: {res: Results; filter: Filter; open: (path: string, page: number) => void; onScope: (path: string) => void}) {
   const show = (f: Filter) => filter === 'all' || filter === f;
-  const files = res.files.filter(f => filter === 'all' || (filter === 'notes' && f.kind === 'note') || (filter === 'docs' && f.kind === 'doc') || (filter === 'pictures' && (f.kind === 'picture' || f.kind === 'other')));
+  const files = res.files.filter(f => show(KIND_FILTER[f.kind]));
   const oneDay = !!res.range && res.range.from === res.range.to;
-  const openName = (h: NameHit) => (h.kind === 'folder' ? props.openFolder(h.path) : h.kind === 'note' || h.kind === 'doc' ? props.openFile(h.path, 0) : props.openFolder(h.path.slice(0, h.path.lastIndexOf('/'))));
+  const openName = (h: NameHit) => (h.kind === 'folder' ? open(h.path, -1) : open(h.path, 0));
   const pagesOf = (l: FileHit[]) => l.reduce((a, h) => a + h.pages.length, 0);
-  const pl = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const card = (h: FileHit, i: number) => <FileCard key={h.path + i} h={h} res={res} onOpen={p => open(h.open, p)} />;
+  const named = res.words ? '' : oneDay ? ' named for this day' : ' named for a day then';
   return (
     <View>
-      {show('folders') && res.folders.length > 0 && (
-        <>
-          <Label left={res.words ? 'Folders' : 'Folders named for this day'} right={String(res.folders.length)} />
-          <More items={res.folders} render={(h, i) => <NameRow key={i} h={h} onPress={() => openName(h)} />} />
-        </>
+      {show('folders') && (
+        <Section title={`Folders${named}`} right={String(res.folders.length)} items={res.folders} render={(h, i) => <NameRow key={i} h={h} onPress={() => openName(h)} onScope={() => onScope(h.path)} />} />
       )}
-      {files.length > 0 && (
-        <>
-          <Label left={res.words ? 'Files by name' : 'Files named for this day'} right={String(files.length)} />
-          <More items={files} render={(h, i) => <NameRow key={i} h={h} onPress={() => openName(h)} />} />
-        </>
-      )}
-      {show('pages') && res.pages.length > 0 && (
-        <>
-          <Label left={res.words ? 'Written inside your files' : oneDay ? 'Pages from that day' : 'Pages from that time'} right={pl(pagesOf(res.pages), 'page')} />
-          <More items={res.pages} render={(h, i) => <FileCard key={i} h={h} onOpen={p => props.openFile(h.open, p)} />} />
-        </>
-      )}
-      {show('docs') && res.pdf.length > 0 && (
-        <>
-          <Label left={res.words ? 'Your writing on PDFs and books' : oneDay ? 'PDFs and books written on that day' : 'PDFs and books written on then'} right={String(res.pdf.length)} />
-          <More items={res.pdf} render={(h, i) => <FileCard key={i} h={h} onOpen={p => props.openFile(h.open, p)} />} />
-        </>
-      )}
-      {show('pages') && res.mentions.length > 0 && (
-        <>
-          <Label left={oneDay ? `Mentions ${short(res.range!.from)}` : 'Mentions a day in that time'} right={pl(pagesOf(res.mentions), 'page')} />
-          <More items={res.mentions} render={(h, i) => <FileCard key={i} h={h} onOpen={p => props.openFile(h.open, p)} />} />
-        </>
-      )}
-      {show('pages') && res.keywords.length + res.headings.length > 0 && (
-        <>
-          <Label left="Keywords and headings" right={String(res.keywords.length + res.headings.length)} />
-          <More
-            items={[...res.keywords.map(k => ({...k, g: '#'})), ...res.headings.map(k => ({...k, g: '≣'}))]}
-            render={(k, i) => (
-              <Pressable key={i} onPress={() => props.openFile(k.path, k.p)} style={st.row}>
-                <Text style={st.ic}>{k.g}</Text>
-                <View style={{flex: 1}}>
-                  <Text style={st.rowName} numberOfLines={1}>
-                    {k.t}
-                  </Text>
-                  <Text style={st.rowPath} numberOfLines={1}>
-                    {k.name} · page {k.p}
-                    {k.g === '≣' ? ' · heading' : ''}
-                  </Text>
-                </View>
-              </Pressable>
-            )}
-          />
-        </>
+      <Section title={res.words ? 'Files by name' : `Files${named}`} right={String(files.length)} items={files} render={(h, i) => <NameRow key={i} h={h} onPress={() => openName(h)} />} />
+      {show('pages') && <Section title={res.words ? 'Written inside your files' : oneDay ? 'Pages from that day' : 'Pages from that time'} right={pl(pagesOf(res.pages), 'page')} items={res.pages} render={card} />}
+      {show('docs') && <Section title={res.words ? 'Your writing on PDFs and books' : oneDay ? 'PDFs and books written on that day' : 'PDFs and books written on then'} right={String(res.pdf.length)} items={res.pdf} render={card} />}
+      {show('pages') && <Section title={oneDay ? `Mentions ${shortDay(res.range!.from)}` : 'Mentions a day in that time'} right={pl(pagesOf(res.mentions), 'page')} items={res.mentions} render={card} />}
+      {show('pages') && (
+        <Section
+          title="Keywords and headings"
+          right={String(res.keywords.length + res.headings.length)}
+          items={[...res.keywords.map(k => ({...k, g: '#'})), ...res.headings.map(k => ({...k, g: '≣'}))]}
+          render={(k, i) => (
+            <Pressable key={i} onPress={() => open(k.path, k.p)} style={st.row}>
+              <Text style={st.ic}>{k.g}</Text>
+              <View style={{flex: 1}}>
+                <Text style={st.rowName} numberOfLines={1}>
+                  {k.t}
+                </Text>
+                <Text style={st.rowPath} numberOfLines={1}>
+                  {k.name} · page {k.p}
+                  {k.g === '≣' ? ' · heading' : ''}
+                </Text>
+              </View>
+            </Pressable>
+          )}
+        />
       )}
     </View>
   );
@@ -311,56 +322,56 @@ function ResultList({res, filter, props}: {res: Results; filter: Filter; props: 
 function SettingsPage({settings, setSettings, onBack, onReread, index, version, credit}: {settings: Settings; setSettings: (s: Settings) => void; onBack: () => void; onReread: () => void; index: Index | null; version: string; credit: string}) {
   const s = index ? indexStats(index) : null;
   const ink = index?.ink;
+  const counts = index ? inkCounts(index) : null;
   return (
     <View style={st.screen}>
-      <Header title="SuperSearch settings" right={<Btn primary label="Done" onPress={onBack} />} />
+      <Header title="SuperSearch settings" right={<Btn filled label="Done" onPress={onBack} />} />
       <ScrollView contentContainerStyle={{padding: 22, paddingBottom: 60}}>
         <Text style={st.h2}>What it searches</Text>
-        <Text style={st.bullet}>• Names of every folder and file in Note, Document, MyStyle, EXPORT, INBOX and SCREENSHOT, pictures included.</Text>
-        <Text style={st.bullet}>• Inside notebooks: your handwriting (in real-time recognition notebooks), typed text boxes and keywords.</Text>
-        <Text style={st.bullet}>• Your writing on PDFs and books, read by the Supernote’s own handwriting recognition (see Options).</Text>
-        <Text style={st.bullet}>• Days: type a day (“nov 21”, “21/11”, “2026-11-21”, “yesterday”, “monday”) or tap one on the calendar. Words and a day together (“banana nov 21”) find pages from that day with those words.</Text>
-        <Text style={st.p}>Results come in this order: folders, files by name, then pages with the words inside them. Names and words match from their start, so “bana” finds banana. Put words in quotes to find them side by side (“ice cream”).</Text>
+        <Text style={st.bullet}>• Names of every folder and file in Note, Document, MyStyle, EXPORT, INBOX and SCREENSHOT, and on an SD card, pictures included.</Text>
+        <Text style={st.bullet}>• Inside notebooks: your handwriting (in real-time recognition notebooks), typed text boxes and keywords. Text boxes and keywords are found in every notebook, recognition or not.</Text>
+        <Text style={st.bullet}>• On PDFs and books: your typed text boxes and keywords, and your handwriting, read by the Supernote’s own handwriting recognition (see below).</Text>
+        <Text style={st.bullet}>• Days: type a day (“nov 21”, “21/11”, “2026-11-21”, “11月21日”, “yesterday”, “monday”) or tap one on the calendar. Words and a day together (“banana nov 21”) find pages from that day with those words.</Text>
+        <Text style={st.p}>
+          Results come in this order: folders, files by name, then pages with the words inside them. Words match from their start, so “bana” finds banana; capitals and accents don’t matter. Put words in quotes to find them side by side (“ice cream”). Tap “Search in here” on a folder to search only inside it.
+        </Text>
 
         <Text style={st.h2}>How days are found</Text>
         <Text style={st.bullet}>• Named for the day: a file or folder whose name is a date, such as nov 21, nov_21, 2026-11-21 or the Supernote’s own 20261121_142036.</Text>
-        <Text style={st.bullet}>• Dated on the page: a date you wrote in the first two lines of a page.</Text>
+        <Text style={st.bullet}>• Dated on the page: a date written or typed in the first two lines of a page.</Text>
         <Text style={st.bullet}>• Written: when you first wrote on a page and when you last changed it. Real-time recognition notebooks record both.</Text>
-        <Text style={st.bullet}>• Page added: when the page was added to the notebook, or when you started writing on a PDF page. Every notebook records this.</Text>
+        <Text style={st.bullet}>• Page added: when the page was added to the notebook, or when you started writing on a PDF page. Blank pages are never listed.</Text>
         <Text style={st.bullet}>• Mentions: a page that has the date written anywhere on it.</Text>
 
         <Text style={st.h2}>What it can’t know</Text>
-        <Text style={st.bullet}>• Standard notebooks (not real-time recognition) keep no text and no record of when you wrote, only when each page was added. Their names, keywords and text boxes are still found.</Text>
+        <Text style={st.bullet}>• Standard notebooks (not real-time recognition) keep no handwriting text and no record of when you wrote, only when each page was added.</Text>
         <Text style={st.bullet}>• Each page keeps only when it was first written and when it last changed, not a time for each line. A later change replaces the earlier one.</Text>
-        <Text style={st.bullet}>• What is inside PDFs, books and pictures is not searched, only their names and your own writing on them.</Text>
-        <Text style={st.bullet}>• Handwriting is found only as well as the recognition read it. Close matches helps with small misreadings.</Text>
+        <Text style={st.bullet}>• What is printed inside PDFs, books and pictures is not searched, only their names and your own writing on them.</Text>
+        <Text style={st.bullet}>• Handwriting is found only as well as the recognition read it. Close matches helps with small misreadings; you can also correct a word in the notebook’s Recognition Results.</Text>
 
         <Text style={st.h2}>Options</Text>
-        <Text style={st.label}>List pages that were only added in the time searched</Text>
-        <Text style={st.small}>A page added on the day but not written on still shows, marked “Page added”. Turn this off to see only pages with writing from then.</Text>
-        <View style={st.rowWrap}>
-          <Btn label="Yes" on={settings.added} onPress={() => setSettings({...settings, added: true})} />
-          <Btn label="No" on={!settings.added} onPress={() => setSettings({...settings, added: false})} />
-        </View>
         <Text style={st.label}>Read my handwriting on PDFs and books</Text>
         <Text style={st.small}>
-          Uses the Supernote’s handwriting recognition on each page you wrote on, once, and again only when the page changes.
-          {ink ? ` Last time: ${ink.pages} page${ink.pages === 1 ? '' : 's'} in ${(ink.ms / 1000).toFixed(1)} s${ink.pages ? ` (${(ink.ms / 1000 / Math.max(1, ink.pages)).toFixed(1)} s a page)` : ''}${ink.failed ? `, ${ink.failed} couldn’t be read` : ''}.` : ''}
+          Each page you wrote on is read once by the handwriting recognition, and again only when you change it.
+          {counts ? ` ${pl(counts.total, 'page')} with writing${counts.left ? `, ${counts.left.toLocaleString()} not read yet` : ', all read'}.` : ''}
+          {ink && ink.pages ? ` Last time: ${pl(ink.pages, 'page')} in ${minutes(ink.ms)} (${(ink.ms / 1000 / ink.pages).toFixed(1)} s a page)${ink.failed ? `, ${ink.failed} couldn’t be read` : ''}.` : ''}
         </Text>
-        <View style={st.rowWrap}>
-          <Btn label="Yes" on={settings.pdfInk} onPress={() => setSettings({...settings, pdfInk: true})} />
-          <Btn label="No" on={!settings.pdfInk} onPress={() => setSettings({...settings, pdfInk: false})} />
-        </View>
+        <YesNo value={settings.pdfInk !== false} onChange={v => setSettings({...settings, pdfInk: v})} />
+
+        <Text style={st.label}>Dates written with numbers</Text>
+        <Text style={st.small}>How to read 11/12: 11 December (day first, as in the UK, Europe and much of the world) or 12 November (month first, as in the US).</Text>
+        <YesNo value={!settings.monthFirst} onChange={v => setSettings({...settings, monthFirst: !v})} yes="Day first (21/11)" no="Month first (11/21)" />
+
+        <Text style={st.label}>List pages that were only added in the time searched</Text>
+        <Text style={st.small}>A page added but not written on in the time searched still shows, marked “Page added”. Turn this off to see only pages with writing from then.</Text>
+        <YesNo value={settings.added} onChange={v => setSettings({...settings, added: v})} />
 
         <Text style={st.label}>Read everything again</Text>
         <Text style={st.small}>
-          SuperSearch remembers what it has read and only reads files that have changed.{s ? ` Read so far: ${s.notebooks} notebooks (${s.pages} pages), ${s.pdfs} PDFs and books with writing, ${s.files} names.` : ''} Reading it all again is only needed if something looks wrong.
+          SuperSearch remembers what it has read and only reads what has changed.{s ? ` Read so far: ${pl(s.notebooks, 'notebook')} (${pl(s.pages, 'page')}), ${pl(s.pdfs, 'PDF or book')} with notes, ${pl(s.files, 'name')}.` : ''} Reading it all again is only needed if something looks wrong.
         </Text>
         <View style={st.rowWrap}>
           <Btn label="Read all again" onPress={onReread} />
-        </View>
-        <Text style={st.label}>Recent searches</Text>
-        <View style={st.rowWrap}>
           <Btn label="Clear recent searches" onPress={() => setSettings({...settings, recent: []})} />
         </View>
 
@@ -378,14 +389,8 @@ function SettingsPage({settings, setSettings, onBack, onReread, index, version, 
 function DatesPage({busy, onDone, onCancel}: {busy: Set<DayKey>; onDone: (from: DayKey, to: DayKey) => void; onCancel: () => void}) {
   const [a, setA] = useState<DayKey | null>(null);
   const [b, setB] = useState<DayKey | null>(null);
-  const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
-  const pick = (k: DayKey) => {
-    if (!a || b) {
-      setA(k);
-      setB(null);
-    } else setB(k);
-  };
-  const lo = a && b ? (a < b ? a : b) : a, hi = a && b ? (a < b ? b : a) : a;
+  const [month, setMonth] = useState(() => firstOfMonth());
+  const span = a ? ordered(a, b ?? a) : null;
   return (
     <View style={st.screen}>
       <Header
@@ -393,65 +398,126 @@ function DatesPage({busy, onDone, onCancel}: {busy: Set<DayKey>; onDone: (from: 
         right={
           <>
             <Btn label="Cancel" onPress={onCancel} />
-            <Btn primary label="Done" onPress={() => lo && hi && onDone(lo, hi)} />
+            <Btn filled label="Done" onPress={() => span && onDone(span.from, span.to)} />
           </>
         }
       />
       <ScrollView contentContainerStyle={{padding: 22}}>
-        <Text style={st.lede}>{!a ? 'Tap the first day.' : !b ? `From ${short(a)}. Now tap the last day.` : `From ${short(lo!)} to ${short(hi!)}.`}</Text>
-        <MonthCalendar month={month} setMonth={setMonth} picked={a} until={b} busy={busy} onPick={pick} />
-        <Text style={st.small}>Tap a day again to start over. One day on its own is fine: tap it, then tap it again.</Text>
+        <Text style={st.lede}>{!a ? 'Tap the first day.' : !b ? `From ${shortDay(a)}. Now tap the last day.` : `From ${shortDay(span!.from)} to ${shortDay(span!.to)}.`}</Text>
+        <MonthCalendar month={month} setMonth={setMonth} from={a} to={b} busy={busy} onPick={k => (!a || b ? (setA(k), setB(null)) : setB(k))} />
+        <Text style={st.small}>Tap a day again to start over. For one day, tap it twice.</Text>
+      </ScrollView>
+    </View>
+  );
+}
+
+/** Asked once, when reading the handwriting on PDFs would take more than a minute. */
+function InkAsk({pages, per, onChoose}: {pages: number; per: number; onChoose: (yes: boolean) => void}) {
+  return (
+    <View style={st.screen}>
+      <Header title="Handwriting on PDFs" right={null} />
+      <ScrollView contentContainerStyle={{padding: 22}}>
+        <Text style={st.lede}>You have handwriting on {pl(pages, 'page')} of PDFs and books.</Text>
+        <Text style={st.p}>
+          SuperSearch can read it with the Supernote’s handwriting recognition, so your notes on PDFs can be searched too. On this Supernote that takes {minutes(per * pages)} ({(per / 1000).toFixed(1)} seconds a page), once. After that only pages you change are read again.
+        </Text>
+        <Text style={st.p}>You can search everything else straight away while it reads, and it carries on where it stopped each time you open SuperSearch. You can change this in Settings at any time.</Text>
+        <View style={st.rowWrap}>
+          <Btn filled label="Read them" onPress={() => onChoose(true)} />
+          <Btn label="Not now" onPress={() => onChoose(false)} />
+        </View>
       </ScrollView>
     </View>
   );
 }
 
 // ------------------------------------------------------------------ the screen
+interface Active {
+  q: string;
+  when: When;
+  scope: string | null;
+}
+
 export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
   const [page, setPage] = useState<'search' | 'settings' | 'dates'>('search');
-  const [index, setIndex] = useState<Index | null>(null);
+  const [index, setIndexState] = useState<Index | null>(null);
   const [settings, setSettingsState] = useState<Settings>(DEFAULT_SETTINGS);
   const [progress, setProgress] = useState<{what: string; done: number; total: number} | null>(null);
   const [query, setQuery] = useState('');
-  const [res, setRes] = useState<Results | null>(null);
+  const [active, setActive] = useState<Active | null>(null);
   const [when, setWhen] = useState<When>({kind: 'all'});
+  const [scope, setScope] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
   const [filter, setFilter] = useState<Filter>('all');
-  const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const [month, setMonth] = useState(() => firstOfMonth());
   const [error, setError] = useState('');
   const [allowed, setAllowed] = useState(true);
   const [heads, setHeads] = useState<ListHit[]>([]);
-  const last = useRef<{q: string; w: When} | null>(null);
+  const [inkAsk, setInkAsk] = useState<{pages: number; per: number} | null>(null);
+  const inkAnswer = useRef<((yes: boolean) => void) | null>(null);
+  const indexRef = useRef<Index | null>(null);
   const settingsRef = useRef(settings);
-  settingsRef.current = settings;
+  const running = useRef(false);
+  const again = useRef<boolean | null>(null);
+  const firstRun = useRef(true);
 
-  const run = useCallback(
-    (q: string, w: When, idx: Index | null, s: Settings, h: ListHit[]) => {
-      if (!idx) return;
-      const r = search(idx, q, w, s, h);
-      last.current = {q, w};
-      setRes(r.words || r.range ? r : null);
-      setFilter('all');
-      setError(!q.trim() && w.kind === 'all' ? '' : r.words || r.range ? '' : `“${q}” can’t be searched. Type a word, a file name or a day.`);
-    },
-    [],
-  );
+  const setIndex = (i: Index) => {
+    indexRef.current = i;
+    setIndexState(i);
+  };
+  const setSettings = (s: Settings) => {
+    const startInk = s.pdfInk === true && settingsRef.current.pdfInk !== true;
+    settingsRef.current = s;
+    setSettingsState(s);
+    saveSettings(s).catch(() => {});
+    if (startInk) refresh();
+  };
 
-  const refresh = useCallback(async (fresh = false) => {
-    const base = await loadIndex();
-    if (!fresh) setIndex(i => i ?? base);
+  /** Bring the index up to date. One at a time: a request while one runs is done after it. */
+  const refresh = async (fresh = false): Promise<void> => {
+    if (running.current) {
+      again.current = (again.current ?? false) || fresh;
+      return;
+    }
+    running.current = true;
     try {
-      const next = await updateIndex(base, settingsRef.current, (what, done, total) => setProgress(total ? {what, done, total} : null), fresh, setIndex);
+      const base = indexRef.current ?? (await loadIndex());
+      if (!indexRef.current) setIndex(base);
+      const open = await currentFile();
+      if (firstRun.current && props.saveOpenNote && open && isNote(open)) await Promise.resolve(PluginNoteAPI.saveCurrentNote()).catch(() => {});
+      firstRun.current = false;
+      const next = await updateIndex(base, settingsRef.current, {
+        fresh,
+        openFile: open,
+        onProgress: (what, done, total) => setProgress(total ? {what, done, total} : null),
+        onReady: setIndex,
+        decideInk: (pages, per) =>
+          new Promise<boolean>(resolve => {
+            inkAnswer.current = resolve;
+            setInkAsk({pages, per});
+          }),
+      });
       setIndex(next);
+      // a short first read of PDF handwriting needs no question: it is simply on from now
+      if (settingsRef.current.pdfInk === null && inkCounts(next).total) setSettings({...settingsRef.current, pdfInk: true});
     } catch (e: any) {
       setError(`Couldn’t read your files: ${e?.message ?? e}`);
+    } finally {
+      setProgress(null);
+      running.current = false;
     }
-    setProgress(null);
-  }, []);
+    if (again.current !== null) {
+      const f = again.current;
+      again.current = null;
+      await refresh(f);
+    }
+  };
 
   useEffect(() => {
     (async () => {
-      setSettingsState(await loadSettings());
+      const s = await loadSettings();
+      settingsRef.current = s;
+      setSettingsState(s);
       props.headings?.().then(setHeads).catch(() => {});
       if (!(await grant())) {
         setAllowed(false);
@@ -459,51 +525,68 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
       }
       await refresh();
     })();
-  }, [refresh]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Fresh results when the index or the options change under a search on screen.
-  useEffect(() => {
-    if (last.current && index) run(last.current.q, last.current.w, index, settings, heads);
-  }, [index, settings.added, settings.fuzzy, heads]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The results follow the index (it grows while reading) and the options, without losing the chosen chip.
+  const res = useMemo(
+    () => (index && active ? search(index, active.q, {when: active.when, settings, headings: heads, scope: active.scope}) : null),
+    [index, active, settings.fuzzy, settings.added, settings.sort, settings.monthFirst, heads], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const busy = useMemo(() => (index ? busyDays(index) : new Set<DayKey>()), [index, settings.monthFirst]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stats = useMemo(() => (index ? {...indexStats(index), ink: inkCounts(index)} : null), [index]);
 
-  const setSettings = (s: Settings) => {
-    const reread = s.pdfInk && !settings.pdfInk;
-    setSettingsState(s);
-    settingsRef.current = s;
-    saveSettings(s).catch(() => {});
-    if (reread) refresh();
-  };
-  const go = (q: string, w: When = when) => {
+  const go = (q: string, w: When = when, sc: string | null = scope) => {
     setQuery(q);
     setMenu(false);
+    setFilter('all');
     const t = q.trim();
-    if (t) {
-      const recent = [t, ...settings.recent.filter(x => x.toLowerCase() !== t.toLowerCase())].slice(0, 8);
-      setSettings({...settings, recent});
-    }
-    if (!t && w.kind === 'all') {
-      setRes(null);
-      last.current = null;
+    if (t) setSettings({...settingsRef.current, recent: [t, ...settingsRef.current.recent.filter(x => x.toLowerCase() !== t.toLowerCase())].slice(0, 8)});
+    if (!t && w.kind === 'all' && !sc) {
+      setActive(null);
       setError('');
       return;
     }
-    run(q, w, index, settings, heads);
+    setActive({q, when: w, scope: sc});
+    setError('');
   };
+  useEffect(() => {
+    if (res && active && active.q.trim() && !res.words && !res.range) setError(`“${active.q}” can’t be searched. Type a word, a file name or a day.`);
+  }, [res, active]);
+
   const pickWhen = (w: When) => {
     setWhen(w);
-    setMenu(false);
     go(query, w);
   };
   const stepDay = (n: number) => {
     if (!res?.day) return;
     const {rest} = splitQuery(res.query);
-    go(`${rest ? rest + ' ' : ''}${dayText(addDays(res.day, n))}`);
+    go(`${rest ? rest + ' ' : ''}${shortDay(addDays(res.day, n), 'always')}`);
+  };
+  const searchIn = (path: string | null) => {
+    setScope(path);
+    go(query, when, path);
+  };
+  const open = (path: string, page: number) => {
+    if (page < 0) return props.openFolder(path);
+    const how = openHow(path);
+    if (how === 'api') props.openFile(path, page);
+    else if (how === 'viewer') props.openDocument(path);
+    else props.openFolder(parentOf(path));
   };
 
-  const busy = useMemo(() => (index ? busyDays(index) : new Set<DayKey>()), [index]);
-  const counts = res ? countOf(res) : null;
-  const total = counts ? counts.folders + counts.notes + counts.docs + counts.pictures + counts.pages : 0;
-
+  if (inkAsk)
+    return (
+      <InkAsk
+        pages={inkAsk.pages}
+        per={inkAsk.per}
+        onChoose={yes => {
+          setInkAsk(null);
+          setSettings({...settingsRef.current, pdfInk: yes});
+          inkAnswer.current?.(yes);
+          inkAnswer.current = null;
+        }}
+      />
+    );
   if (page === 'settings')
     return (
       <SettingsPage
@@ -531,8 +614,15 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
       />
     );
 
-  const yesterday = keyOf(new Date(Date.now() - 864e5));
-  const stats = index ? indexStats(index) : null;
+  const counts = res ? countOf(res) : null;
+  const inkLeft = settings.pdfInk !== false && stats && stats.ink.left > 0 ? stats.ink : null;
+  const chips: [Filter, string][] = [
+    ['folders', 'Folders'],
+    ['notes', 'Notes'],
+    ['docs', 'PDFs and books'],
+    ['pictures', 'Pictures and other'],
+    ['pages', 'Pages'],
+  ];
   return (
     <View style={st.screen}>
       <Header
@@ -560,13 +650,17 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
             style={st.input}
           />
           {query ? <Btn label="✕" onPress={() => go('')} /> : null}
-          <Btn primary label="Search" onPress={() => go(query)} />
+          <Btn filled label="Search" onPress={() => go(query)} />
         </View>
 
         <View style={[st.rowWrap, {alignItems: 'center'}]}>
-          <Pressable onPress={() => setMenu(m => !m)} style={st.dd}>
+          <Pressable onPress={() => setMenu(x => !x)} style={st.dd}>
             <Text style={st.ddLabel}>When</Text>
             <Text style={st.ddValue}>{whenLabel(when)} ▾</Text>
+          </Pressable>
+          <Pressable onPress={() => setSettings({...settings, sort: settings.sort === 'best' ? 'newest' : 'best'})} style={st.dd}>
+            <Text style={st.ddLabel}>Order</Text>
+            <Text style={st.ddValue}>{settings.sort === 'best' ? 'Best match' : 'Newest first'} ⇅</Text>
           </Pressable>
           <Pressable onPress={() => setSettings({...settings, fuzzy: !settings.fuzzy})} style={st.tick}>
             <View style={[st.box, settings.fuzzy && {backgroundColor: INK}]}>{settings.fuzzy ? <Text style={{color: '#ffffff', fontSize: 20, fontWeight: '700'}}>✓</Text> : null}</View>
@@ -601,35 +695,44 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
             </Pressable>
           </View>
         )}
+        {scope ? (
+          <View style={[st.rowWrap, {alignItems: 'center'}]}>
+            <Chip on label={`In ${scope.replace(/^\/storage\/emulated\/0\//, '')}  ✕`} onPress={() => searchIn(null)} />
+          </View>
+        ) : null}
 
         {error ? <Text style={[st.p, {color: INK, fontWeight: '600'}]}>{error}</Text> : null}
         {!allowed && <Text style={[st.p, {color: INK, fontWeight: '600'}]}>SuperSearch needs permission to read your files. Allow file access in Settings → Apps → Plugins.</Text>}
         {progress && (
           <Text style={st.small}>
-            {progress.what}… {progress.done} of {progress.total}
+            {progress.what}… {progress.done.toLocaleString()} of {progress.total.toLocaleString()}. You can search while it reads.
           </Text>
         )}
 
         {res ? (
           <>
-            {res.day && (
+            {res.day ? (
               <View style={[st.rowWrap, {alignItems: 'center', flexWrap: 'nowrap', marginTop: 12}]}>
                 <Btn small label="‹" onPress={() => stepDay(-1)} />
                 <Text style={st.dayTitle}>{longDay(res.day)}</Text>
                 <Btn small label="›" onPress={() => stepDay(1)} />
               </View>
-            )}
-            {!res.day && res.range && <Text style={st.h2}>{res.range.from === res.range.to ? longDay(res.range.from) : `${short(res.range.from)} – ${short(res.range.to)}`}</Text>}
+            ) : res.range ? (
+              <Text style={st.h2}>{res.range.from === res.range.to ? longDay(res.range.from) : `${shortDay(res.range.from)} – ${shortDay(res.range.to)}`}</Text>
+            ) : null}
             <View style={[st.rowWrap, {marginTop: 12}]}>
               <Chip label="Everything" on={filter === 'all'} onPress={() => setFilter('all')} />
-              <Chip label={`Folders · ${counts!.folders}`} on={filter === 'folders'} onPress={() => setFilter('folders')} />
-              <Chip label={`Notes · ${counts!.notes}`} on={filter === 'notes'} onPress={() => setFilter('notes')} />
-              <Chip label={`PDFs and books · ${counts!.docs}`} on={filter === 'docs'} onPress={() => setFilter('docs')} />
-              <Chip label={`Pictures and other · ${counts!.pictures}`} on={filter === 'pictures'} onPress={() => setFilter('pictures')} />
-              <Chip label={`Pages · ${counts!.pages}`} on={filter === 'pages'} onPress={() => setFilter('pages')} />
+              {chips.map(([f, l]) => (
+                <Chip key={f} label={`${l} · ${counts![f]}`} on={filter === f} onPress={() => setFilter(f)} />
+              ))}
             </View>
-            <Text style={st.p}>{total ? `${total} result${total === 1 ? '' : 's'}. Tap one to open it.` : 'Nothing found. Settings explains what SuperSearch can and cannot see.'}</Text>
-            <ResultList res={res} filter={filter} props={props} />
+            {inkLeft ? (
+              <Text style={st.small}>
+                Your handwriting on PDFs: {(inkLeft.total - inkLeft.left).toLocaleString()} of {pl(inkLeft.total, 'page')} read so far. Results from the rest will follow.
+              </Text>
+            ) : null}
+            <Text style={st.p}>{counts!.all ? `${pl(counts!.all, 'result')}. Tap one to open it.` : 'Nothing found. Settings explains what SuperSearch can and cannot see.'}</Text>
+            <ResultList res={res} filter={filter} open={open} onScope={searchIn} />
           </>
         ) : (
           <>
@@ -644,14 +747,15 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
               </>
             )}
             <Label left="Or tap a day · a dot means you wrote that day" />
-            <MonthCalendar month={month} setMonth={setMonth} picked={null} busy={busy} onPick={k => go(dayText(k))} />
+            <MonthCalendar month={month} setMonth={setMonth} busy={busy} onPick={k => go(shortDay(k, 'always'))} />
             <View style={st.rowWrap}>
               <Btn label="Today" onPress={() => go('today')} />
-              <Btn label="Yesterday" onPress={() => go(dayText(yesterday))} />
+              <Btn label="Yesterday" onPress={() => go('yesterday')} />
             </View>
             {stats && !progress ? (
               <Text style={st.small}>
-                Up to date: {stats.notebooks} notebooks ({stats.pages} pages), {stats.pdfs} PDFs and books with your writing, {stats.files} names. Files that changed are read again each time you open SuperSearch.
+                Up to date: {pl(stats.notebooks, 'notebook')} ({pl(stats.pages, 'page')}), {pl(stats.pdfs, 'PDF or book')} with your notes, {pl(stats.files, 'name')}.
+                {inkLeft ? ` Handwriting on PDFs: ${(inkLeft.total - inkLeft.left).toLocaleString()} of ${pl(inkLeft.total, 'page')} read; it carries on each time you open SuperSearch.` : ''}
               </Text>
             ) : null}
           </>
@@ -663,7 +767,7 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
 
 const st = StyleSheet.create({
   screen: {flex: 1, backgroundColor: '#ffffff'},
-  header: {flexDirection: 'row', alignItems: 'center', paddingHorizontal: 22, paddingTop: 16, paddingBottom: 12, borderBottomWidth: 1.5, borderColor: '#c8c8c8'},
+  header: {flexDirection: 'row', alignItems: 'center', paddingHorizontal: 22, paddingTop: 16, paddingBottom: 12, borderBottomWidth: 1.5, borderColor: '#c8c8c8', minHeight: 86},
   title: {flex: 1, fontSize: 30, fontWeight: '700', color: INK},
   lede: {fontSize: 24, fontWeight: '600', color: INK, marginBottom: 10},
   h2: {fontSize: 26, fontWeight: '700', color: INK, marginTop: 22, marginBottom: 8},
@@ -672,6 +776,7 @@ const st = StyleSheet.create({
   bullet: {fontSize: 19, color: INK, lineHeight: 28, marginBottom: 8, paddingLeft: 6},
   label: {fontSize: 21, fontWeight: '600', color: INK, marginTop: 14, marginBottom: 4},
   small: {fontSize: 17, color: GREY, lineHeight: 25, marginBottom: 8},
+  more: {fontSize: 19, color: INK, fontWeight: '600', textDecorationLine: 'underline'},
   rowWrap: {flexDirection: 'row', flexWrap: 'wrap', marginTop: 8},
   btn: {minHeight: 58, minWidth: 58, paddingHorizontal: 20, justifyContent: 'center', alignItems: 'center', borderWidth: 2, borderColor: INK, borderRadius: 12, backgroundColor: '#ffffff', marginRight: 10, marginBottom: 10},
   btnSmall: {minHeight: 48, minWidth: 48, paddingHorizontal: 14, marginBottom: 0},
@@ -679,7 +784,7 @@ const st = StyleSheet.create({
   input: {flex: 1, minHeight: 64, fontSize: 23, borderWidth: 2, borderColor: INK, borderRadius: 12, paddingHorizontal: 16, color: INK, marginRight: 10, marginBottom: 10},
   chip: {borderWidth: 1.5, borderColor: '#888888', borderRadius: 24, paddingHorizontal: 16, paddingVertical: 8, marginRight: 10, marginBottom: 10, backgroundColor: '#ffffff'},
   chipText: {fontSize: 18, color: INK},
-  dd: {minHeight: 54, borderWidth: 2, borderColor: INK, borderRadius: 12, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, marginRight: 18, marginBottom: 10},
+  dd: {minHeight: 54, borderWidth: 2, borderColor: INK, borderRadius: 12, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, marginRight: 14, marginBottom: 10},
   ddLabel: {fontSize: 19, color: GREY, marginRight: 12},
   ddValue: {fontSize: 20, fontWeight: '700', color: INK},
   tick: {flexDirection: 'row', alignItems: 'center', minHeight: 54, marginBottom: 10},
