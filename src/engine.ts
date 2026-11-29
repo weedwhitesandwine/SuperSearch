@@ -9,7 +9,7 @@
  * tools/sync-supersearch.sh. Change it here, then run that script.
  */
 import {NativeModules} from 'react-native';
-import {PluginCommAPI, PluginFileAPI} from 'sn-plugin-lib';
+import {PluginCommAPI, PluginFileAPI, PluginNoteAPI} from 'sn-plugin-lib';
 
 import {addDays, dateOf, DayKey, findAllDates, headingDate, keyOf, MONTH_NAMES, nameDay, splitQuery, stampDay} from './dates';
 
@@ -141,6 +141,12 @@ async function readInk(doc: string, p: number): Promise<string | null> {
 /** Bring the index up to date: list every file again, read new and changed notebooks and PDF notes,
  *  forget deleted ones. */
 export async function updateIndex(index: Index, settings: Settings, onProgress: Progress, fresh = false): Promise<Index> {
+  // The file open underneath (the one SuperSearch was opened from) may hold writing not saved yet: the
+  // Supernote saves a notebook or a PDF's notes a little later. Save a notebook now; read an open
+  // document's writing from the document itself below, whatever its saved copy says.
+  const current = await currentFile();
+  if (current && /\.note$/i.test(current)) await Promise.resolve(PluginNoteAPI.saveCurrentNote()).catch(() => {});
+  const openDoc = current && !/\.note$/i.test(current) ? current : null;
   const all: {path: string; dir: boolean; mtime: number; size: number}[] = (await N.listAll(ROOTS)) ?? [];
   const files: FileRec[] = [];
   const noteFiles: typeof all = [], markFiles: typeof all = [];
@@ -178,18 +184,32 @@ export async function updateIndex(index: Index, settings: Settings, onProgress: 
   for (const f of markFiles) {
     const old = index.marks[f.path];
     const doc = f.path.replace(/\.mark$/i, '');
-    if (same(old, f)) {
+    if (same(old, f) && doc !== openDoc) {
       next.marks[f.path] = old;
       if (settings.pdfInk && !old.inked) inkTodo.push({path: f.path, doc});
       continue;
     }
     try {
       const pages: MarkPage[] = (await N.scanMark(f.path)) ?? [];
-      // keep what was already read for a page that is still the same page
-      const before = new Map((old?.pages ?? []).map(pg => [pg.p, pg]));
       next.marks[f.path] = {mtime: f.mtime, size: f.size, pages: pages.map(pg => ({...pg, text: undefined})), inked: false};
       if (settings.pdfInk) inkTodo.push({path: f.path, doc});
-      void before;
+    } catch {}
+  }
+  // The open document: its pages with writing, as it is now (a page written on but not saved yet has
+  // no entry in the saved notes file).
+  if (openDoc && settings.pdfInk) {
+    const markPath = openDoc + '.mark';
+    try {
+      const r: any = await PluginFileAPI.getMarkPages(openDoc);
+      const idx: number[] = (Array.isArray(r) ? r : r?.success ? r.result : null) ?? [];
+      if (idx.length) {
+        const rec = next.marks[markPath] ?? {mtime: 0, size: 0, pages: [], inked: false};
+        for (const i of idx) if (!rec.pages.some(pg => pg.p === i + 1)) rec.pages.push({p: i + 1, created: ''});
+        rec.pages.sort((a, b) => a.p - b.p);
+        rec.inked = false;
+        next.marks[markPath] = rec;
+        if (!inkTodo.some(t => t.path === markPath)) inkTodo.push({path: markPath, doc: openDoc});
+      }
     } catch {}
   }
   if (inkTodo.length) {
@@ -219,12 +239,20 @@ export async function updateIndex(index: Index, settings: Settings, onProgress: 
   return next;
 }
 
+async function currentFile(): Promise<string | null> {
+  try {
+    const r: any = await PluginCommAPI.getCurrentFilePath();
+    return (typeof r === 'string' ? r : r?.success ? r.result : null) || null;
+  } catch {
+    return null;
+  }
+}
+
 /** Opening the notebook or document that is already open (the one SuperSearch was opened from) keeps
  *  it on its own page, so for that file jump to the page instead. True when that was done. */
 export async function jumpIfOpen(path: string, page: number): Promise<boolean> {
   try {
-    const r: any = await PluginCommAPI.getCurrentFilePath();
-    const cur = typeof r === 'string' ? r : r?.success ? r.result : null;
+    const cur = await currentFile();
     if (!cur || cur !== path) return false;
     if (page > 0) {
       const j: any = await PluginCommAPI.jumpToPage(page - 1);
