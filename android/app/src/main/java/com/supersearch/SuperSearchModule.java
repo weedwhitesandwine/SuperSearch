@@ -55,7 +55,8 @@ public class SuperSearchModule extends ReactContextBaseJavaModule {
     private static final Pattern RFILE = Pattern.compile("<RECOGNFILE:(\\d+)>");
     private static final Pattern TOTALPATH = Pattern.compile("<TOTALPATH:(\\d+)>");
     private static final Pattern TEXTBOX = Pattern.compile("<PAGETEXTBOX:(\\d+)>");
-    private static final Pattern BOXREC = Pattern.compile("(?:[A-Za-z0-9+/]++=*+,){18,}+[A-Za-z0-9+/]++=*+");
+    // 19 fields; the last one is followed by a comma too on 3.31 firmware, so it is optional here
+    private static final Pattern BOXREC = Pattern.compile("(?:[A-Za-z0-9+/]++=*+,){18,}+(?:[A-Za-z0-9+/]++=*+)?");
     private static final Pattern CREATED = Pattern.compile("\"creationDate\"\\s*:\\s*\"([^\"]+)\"");
     private static final Pattern MODIFIED = Pattern.compile("\"lastModificationDate\"\\s*:\\s*\"([^\"]+)\"");
     private static final int TEXT_MAX = 20000;

@@ -16,7 +16,8 @@ import {addDays, dateOf, DayKey, findAllDates, headingDate, keyOf, MONTH_NAMES, 
 const N = NativeModules.SuperSearchNative;
 export const SHARED = '/storage/emulated/0';
 export const ROOTS = ['Note', 'Document', 'MyStyle', 'EXPORT', 'INBOX', 'SCREENSHOT'].map(d => `${SHARED}/${d}`);
-const VERSION = 2;
+/** Raised when the index needs reading again from scratch (3: text boxes were missed before). */
+const VERSION = 3;
 
 // ------------------------------------------------------------------ kinds of file
 export type Kind = 'folder' | 'note' | 'doc' | 'picture' | 'other';
