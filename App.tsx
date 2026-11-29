@@ -7,12 +7,14 @@ import {NativeModules} from 'react-native';
 import {PluginFileAPI, PluginManager} from 'sn-plugin-lib';
 
 import {SearchScreen} from './src/SearchScreen';
+import {jumpIfOpen} from './src/engine';
 
 const N = NativeModules.SuperSearchNative;
 const VERSION = '1.0.0';
 const close = () => PluginManager.closePluginView().catch(() => {});
 
 async function openFile(path: string, page: number) {
+  if (await jumpIfOpen(path, page)) return close();
   let ok = false;
   try {
     const r: any = await PluginFileAPI.openFile(path, page > 0 ? page - 1 : -1);

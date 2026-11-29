@@ -219,6 +219,23 @@ export async function updateIndex(index: Index, settings: Settings, onProgress: 
   return next;
 }
 
+/** Opening the notebook or document that is already open (the one SuperSearch was opened from) keeps
+ *  it on its own page, so for that file jump to the page instead. True when that was done. */
+export async function jumpIfOpen(path: string, page: number): Promise<boolean> {
+  try {
+    const r: any = await PluginCommAPI.getCurrentFilePath();
+    const cur = typeof r === 'string' ? r : r?.success ? r.result : null;
+    if (!cur || cur !== path) return false;
+    if (page > 0) {
+      const j: any = await PluginCommAPI.jumpToPage(page - 1);
+      if (j && typeof j === 'object' && j.success === false) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // ------------------------------------------------------------------ time ranges
 /** A span of days, both ends included. */
 export interface Range {
