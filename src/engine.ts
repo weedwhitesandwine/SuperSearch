@@ -39,7 +39,7 @@ export function unwrap<T>(r: any): T | null {
 /** The notebook or document open underneath (the one SuperSearch was opened from), or null. */
 export async function currentFile(): Promise<string | null> {
   try {
-    return unwrap<string>(await PluginCommAPI.getCurrentFilePath()) || null;
+    return unwrap<string>(await answer(Promise.resolve(PluginCommAPI.getCurrentFilePath()), 3000)) || null;
   } catch {
     return null;
   }
@@ -109,6 +109,8 @@ export interface MarkPage {
   text?: string;
   /** Times reading it failed (given up after 3). */
   fails?: number;
+  /** Read again (the page on screen when searching from the document); its text is kept until then. */
+  again?: boolean;
 }
 interface MarkRec {
   mtime: number;
@@ -297,13 +299,13 @@ export async function updateIndex(index: Index, s: Settings, o: UpdateOptions): 
   const openDoc = o.openFile && !isNote(o.openFile) ? o.openFile : null;
   if (openDoc) {
     const mp = openDoc + '.mark';
-    const live = unwrap<number[]>(await Promise.resolve(PluginFileAPI.getMarkPages(openDoc)).catch(() => null)) ?? [];
-    const cur = unwrap<number>(await Promise.resolve(PluginCommAPI.getCurrentPageNum()).catch(() => null));
+    const live = unwrap<number[]>(await answer(Promise.resolve(PluginFileAPI.getMarkPages(openDoc))).catch(() => null)) ?? [];
+    const cur = unwrap<number>(await answer(Promise.resolve(PluginCommAPI.getCurrentPageNum())).catch(() => null));
     const rec = next.marks[mp];
     if (rec || live.length) {
       const now = new Date();
       const stamp = `${keyOf(now).replace(/-/g, '')}${[now.getHours(), now.getMinutes(), now.getSeconds()].map(n => String(n).padStart(2, '0')).join('')}`;
-      const pages = (rec?.pages ?? []).map(pg => (pg.p - 1 === cur ? {...pg, text: undefined, fails: 0} : pg));
+      const pages = (rec?.pages ?? []).map(pg => (pg.p - 1 === cur ? {...pg, again: true, fails: 0} : pg));
       for (const i of live) if (!pages.some(pg => pg.p === i + 1)) pages.push({p: i + 1, created: stamp, boxes: '', sig: 'unsaved'});
       pages.sort((a, b) => a.p - b.p);
       next.marks[mp] = {...(rec ?? {mtime: 0, size: 0, rv: MARK_READER, kws: []}), pages};
@@ -315,17 +317,32 @@ export async function updateIndex(index: Index, s: Settings, o: UpdateOptions): 
   // asked about first.
   if (s.pdfInk !== false) {
     const todo: {path: string; p: number}[] = [];
-    for (const [path, rec] of Object.entries(next.marks)) for (const pg of rec.pages) if (!pg.blank && pg.text === undefined && (pg.fails ?? 0) < 3) todo.push({path, p: pg.p});
+    for (const [path, rec] of Object.entries(next.marks))
+      for (const pg of rec.pages) if (!pg.blank && (pg.text === undefined || pg.again) && (pg.fails ?? 0) < 3) todo.push({path, p: pg.p});
     if (todo.length) {
       o.onReady?.(snapshot());
       const sizes = new Map<string, {width: number; height: number}>();
       let read = 0, failed = 0;
+      // The tablet sometimes never answers (seen with a PDF open in the Document app): then stop for
+      // now, keep what was read, and carry on next time.
+      let stalled = false;
       const t0 = Date.now();
       const one = async (t: {path: string; p: number}) => {
         const docPath = t.path.replace(/\.mark$/i, '');
         const text = await readInk(docPath, t.p, sizes);
+        if (text === STALLED) {
+          stalled = true;
+          return;
+        }
         const rec = next.marks[t.path];
-        next.marks[t.path] = {...rec, pages: rec.pages.map(pg => (pg.p !== t.p ? pg : text === null ? {...pg, fails: (pg.fails ?? 0) + 1} : {...pg, text, fails: 0}))};
+        next.marks[t.path] = {
+          ...rec,
+          pages: rec.pages.map(pg => {
+            if (pg.p !== t.p) return pg;
+            const {again: _, ...rest} = pg;
+            return text === null ? {...rest, fails: (pg.fails ?? 0) + 1} : {...rest, text, fails: 0};
+          }),
+        };
         if (text === null) failed++;
         else read++;
         dirty = true;
@@ -337,13 +354,14 @@ export async function updateIndex(index: Index, s: Settings, o: UpdateOptions): 
         for (const t of sample) {
           progress('Timing your handwriting on PDFs', start, todo.length);
           await one(t);
+          if (stalled) break;
         }
         start = sample.length;
         const per = (Date.now() - t0) / Math.max(1, sample.length);
-        go = per * (todo.length - start) <= 60000 || (o.decideInk ? await o.decideInk(todo.length, per) : false);
+        go = !stalled && (per * (todo.length - start) <= 60000 || (o.decideInk ? await o.decideInk(todo.length, per) : false));
       }
       if (go)
-        for (let i = start; i < todo.length; i++) {
+        for (let i = start; i < todo.length && !stalled; i++) {
           progress('Reading your handwriting on PDFs', i, todo.length);
           await one(todo[i]);
           await checkpoint();
@@ -356,25 +374,48 @@ export async function updateIndex(index: Index, s: Settings, o: UpdateOptions): 
   return next;
 }
 
+/** A tablet call that never answered. */
+const STALLED = Symbol('stalled');
+class Stalled extends Error {}
+function answer<T>(call: Promise<T>, ms = 6000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Stalled()), ms);
+    Promise.resolve(call).then(
+      v => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      e => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}
+
 /** The handwriting on one page of a PDF or book, read by the tablet's own recognition. null = it
- *  couldn't be read (tried again next time, up to 3 times). */
-async function readInk(doc: string, p: number, sizes: Map<string, {width: number; height: number}>): Promise<string | null> {
+ *  couldn't be read (tried again next time, up to 3 times); STALLED = the tablet didn't answer. */
+async function readInk(doc: string, p: number, sizes: Map<string, {width: number; height: number}>): Promise<string | null | typeof STALLED> {
   let els: any[] = [];
   try {
-    const got = unwrap<any[]>(await PluginFileAPI.getElements(p - 1, doc));
+    const got = unwrap<any[]>(await answer(PluginFileAPI.getElements(p - 1, doc)));
     if (!got) return null;
     els = got;
     const strokes = els.filter(e => e?.type === 0);
     if (!strokes.length) return '';
     let size = sizes.get(doc);
     if (!size) {
-      const z = unwrap<{width: number; height: number}>(await Promise.resolve(PluginFileAPI.getPageSize(doc, p - 1)).catch(() => null));
+      const z = unwrap<{width: number; height: number}>(await answer(Promise.resolve(PluginFileAPI.getPageSize(doc, p - 1))).catch(() => null));
       size = z?.width ? z : {width: 1920, height: 2560};
       sizes.set(doc, size);
     }
-    const t = unwrap<string>(await PluginCommAPI.recognizeElements(strokes, {width: size.width, height: size.height}));
-    return t === null ? null : String(t).trim();
-  } catch {
+    const r: any = await answer(PluginCommAPI.recognizeElements(strokes, {width: size.width, height: size.height}), 15000);
+    // An answer with no text means the recognition found no words (ticks, underlines, a drawing):
+    // the page is read, with nothing to search. Only a refused call is tried again.
+    if (r && typeof r === 'object' && !Array.isArray(r) && 'success' in r) return r.success ? String(r.result ?? '').trim() : null;
+    return String(r ?? '').trim();
+  } catch (e) {
+    if (e instanceof Stalled) return STALLED;
     return null;
   } finally {
     for (const e of els) {
@@ -515,12 +556,15 @@ function near(a: string, b: string, max: number): boolean {
 }
 
 /** One search's word matching: a word that starts with what was typed, or (Close matches) a word a
- *  letter or two out. The same test finds a page and marks the words in its preview line. */
+ *  letter or two out. Inside pages, a word of 4 letters or more is also found in the middle of a longer
+ *  one, because the handwriting recognition sometimes runs words together ("areincomplete"); that
+ *  counts as a close match. The same test finds a page and marks the words in its preview line. */
 export interface Matcher {
-  /** How a text matches every word and phrase: 2 exact, 1 with close words, 0 not all there. */
-  test(p: Prep): number;
-  /** Whether a word (folded) is one of the words searched for. */
-  hit(w: string): boolean;
+  /** How a text matches every word and phrase: 2 exact, 1 with close words, 0 not all there.
+   *  `inside`: a page's contents, where a word may sit inside a longer one. */
+  test(p: Prep, inside?: boolean): number;
+  /** Whether a word (folded) is one of the words searched for (`inside`: also within it, as on pages). */
+  hit(w: string, inside?: boolean): boolean;
   phrases: string[];
 }
 function matcher(t: Terms, fuzzy: boolean): Matcher {
@@ -539,15 +583,20 @@ function matcher(t: Terms, fuzzy: boolean): Matcher {
     }
     return h;
   };
+  /** A word inside a longer one ("incomplete" in "areincomplete"): pages only, 4 letters or more. */
+  const within = (i: number, w: string): number => {
+    const term = t.words[i];
+    return term.length >= 4 && w.length > term.length && !CJK.test(term) && w.includes(term) ? 1 : 0;
+  };
   return {
     phrases: t.phrases,
-    test(p) {
+    test(p, inside) {
       for (const ph of t.phrases) if (!p.flat.includes(' ' + ph)) return 0;
       let worst = 2;
       for (let i = 0; i < t.words.length; i++) {
         let best = 0;
         for (const w of p.words) {
-          const h = one(i, w);
+          const h = one(i, w) || (inside ? within(i, w) : 0);
           if (h > best) best = h;
           if (best === 2) break;
         }
@@ -556,7 +605,7 @@ function matcher(t: Terms, fuzzy: boolean): Matcher {
       }
       return worst;
     },
-    hit: w => t.words.some((_, i) => one(i, w) > 0) || phraseWords.has(w),
+    hit: (w, inside) => t.words.some((_, i) => one(i, w) > 0 || (!!inside && within(i, w) > 0)) || phraseWords.has(w),
   };
 }
 
@@ -572,7 +621,7 @@ export function snippet(body: string, m: Matcher | null, dayWords: string[] = []
   if (!lines.length) return [];
   const where = (l: string): number => {
     const f = fold(l);
-    if (m) for (const x of f.matchAll(WORD)) if (m.hit(x[0])) return x.index!;
+    if (m) for (const x of f.matchAll(WORD)) if (m.hit(x[0], true)) return x.index!;
     for (const d of dayWords) {
       const i = f.indexOf(d);
       if (i >= 0) return i;
@@ -589,7 +638,7 @@ export function snippet(body: string, m: Matcher | null, dayWords: string[] = []
   let last = 0;
   if (m)
     for (const x of line.matchAll(WORD)) {
-      if (!m.hit(fold(x[0]))) continue;
+      if (!m.hit(fold(x[0]), true)) continue;
       if (x.index! > last) out.push({t: line.slice(last, x.index)});
       out.push({t: x[0], hit: true});
       last = x.index! + x[0].length;
@@ -782,7 +831,7 @@ export function search(index: Index, query: string, o: SearchOptions): Results {
     for (const pg of rec.pages) {
       if (pg.blank || (starred && !pg.stars)) continue;
       const c = pagePrep(pg, kwText(rec.kws, pg.p), rec.mtime);
-      const got = m ? m.test(c) : 2;
+      const got = m ? m.test(c, true) : 2;
       if (!got) continue;
       const at = pg.last || pg.first || c.added?.getTime() || rec.mtime;
       if (r) {
@@ -831,7 +880,7 @@ export function search(index: Index, query: string, o: SearchOptions): Results {
     for (const pg of rec.pages) {
       if (pg.blank || (starred && !pg.stars)) continue;
       const c = pagePrep(pg, kwText(rec.kws, pg.p), rec.mtime);
-      const got = m ? m.test(c) : 2;
+      const got = m ? m.test(c, true) : 2;
       if (!got) continue;
       if (r && !(c.added && inR(keyOf(c.added), r))) continue;
       hit.pages.push({p: pg.p, chips: starChip(pg, c.added ? [{t: `Writing started ${when(c.added, r)}`}] : []), body: c.body, close: got === 1});

@@ -14,7 +14,7 @@ Results come in this order:
 2. **Files by name**: notes, PDFs, books, pictures (with a small preview) and other files, on the tablet and on an SD card. A folder and file name together work too: `work meeting` finds Meeting.note in the Work folder.
 3. **Written inside your files**: your handwriting in real-time recognition notebooks, typed text boxes (in every notebook, recognition or not), keywords, and your handwriting on PDFs and books. Each page shows the matching line with your words underlined, and when it was written and last changed.
 
-Words match from their start, so `bana` finds banana. Capitals and accents don't matter. Words in quotes (`"ice cream"`) and joined words (`to-do`, `e-ink`) must come together. Chips narrow the results to folders, notes, PDFs and books, pictures or pages, with a count on each, and **Order** switches between best match and newest first.
+Words match from their start, so `bana` finds banana. On pages, a word of four letters or more is also found inside a longer one, because the handwriting recognition sometimes runs words together (`incomplete` finds "areincomplete"); those show as close matches. Capitals and accents don't matter. Words in quotes (`"ice cream"`) and joined words (`to-do`, `e-ink`) must come together. Chips narrow the results to folders, notes, PDFs and books, pictures or pages, with a count on each, and **Order** switches between best match and newest first.
 
 ## Searching a day
 

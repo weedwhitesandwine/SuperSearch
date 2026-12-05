@@ -62,6 +62,9 @@ export interface SearchScreenProps {
   /** Save the open notebook before reading it, so writing not saved yet is found. SuperHubOne
    *  leaves this off: a save brings the notebook's editor forward under it. */
   saveOpenNote?: boolean;
+  /** For a host that keeps this page alive while it's hidden (SuperHubOne): changed each time the page
+   *  is shown again, to bring the index up to date, after any read already running. */
+  wake?: number;
   version: string;
   /** "MIT licence · github…" line in the settings. */
   credit: string;
@@ -80,6 +83,9 @@ async function grant(): Promise<boolean> {
 
 const whenLabel = (w: When) => (w.kind === 'all' ? 'All time' : w.kind === 'week' ? 'Last week' : w.kind === 'month' ? 'Last month' : `${shortDay(w.from)} – ${shortDay(w.to)}`);
 const pl = (n: number, w: string) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
+/** "14 of the 17 pages you wrote on are read": counts pages written on, not PDFs. */
+const inkRead = (c: {total: number; left: number}) =>
+  c.total === 1 ? `the 1 page you wrote on is ${c.left ? 'not read yet' : 'read'}` : `${(c.total - c.left).toLocaleString()} of the ${c.total.toLocaleString()} pages you wrote on are read`;
 const minutes = (ms: number) => (ms < 90000 ? `about ${Math.max(1, Math.round(ms / 1000))} seconds` : `about ${Math.round(ms / 60000)} minutes`);
 
 // ------------------------------------------------------------------ small parts
@@ -343,7 +349,7 @@ function SettingsPage({settings, setSettings, onBack, onReread, index, version, 
         <Text style={st.bullet}>• Stars: tick “⛤ Starred pages” to see only pages with a star (pentagram) you drew, on its own or with words or a day.</Text>
         <Text style={st.bullet}>• Days: type a day (“nov 21”, “21/11”, “2026-11-21”, “11月21日”, “yesterday”, “monday”) or tap one on the calendar. Words and a day together (“banana nov 21”) find pages from that day with those words.</Text>
         <Text style={st.p}>
-          Results come in this order: folders, files by name, then pages with the words inside them. Words match from their start, so “bana” finds banana; capitals and accents don’t matter. Put words in quotes to find them side by side (“ice cream”). Tap “Search in here” on a folder to search only inside it.
+          Results come in this order: folders, files by name, then pages with the words inside them. Words match from their start, so “bana” finds banana; on pages, a word of four letters or more is also found inside a longer one, because the recognition sometimes runs words together (“incomplete” finds “areincomplete”). Capitals and accents don’t matter. Put words in quotes to find them side by side (“ice cream”). Tap “Search in here” on a folder to search only inside it.
         </Text>
 
         <Text style={st.h2}>How days are found</Text>
@@ -363,7 +369,7 @@ function SettingsPage({settings, setSettings, onBack, onReread, index, version, 
         <Text style={st.label}>Read my handwriting on PDFs and books</Text>
         <Text style={st.small}>
           Each page you wrote on is read once by the handwriting recognition, and again only when you change it.
-          {counts ? ` ${pl(counts.total, 'page')} with writing${counts.left ? `, ${counts.left.toLocaleString()} not read yet` : ', all read'}.` : ''}
+          {counts ? ` You’ve written on ${pl(counts.total, 'page')} of PDFs and books; ${counts.left ? `${counts.left.toLocaleString()} not read yet` : counts.total === 1 ? 'it is read' : 'all are read'}.` : ''}
           {ink && ink.pages ? ` Last time: ${pl(ink.pages, 'page')} in ${minutes(ink.ms)} (${(ink.ms / 1000 / ink.pages).toFixed(1)} s a page)${ink.failed ? `, ${ink.failed} couldn’t be read` : ''}.` : ''}
         </Text>
         <YesNo value={settings.pdfInk !== false} onChange={v => setSettings({...settings, pdfInk: v})} />
@@ -538,6 +544,14 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
       await refresh();
     })();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Shown again by the host: catch up, queued behind a read already running (the first showing is the mount above).
+  const shown = useRef(props.wake);
+  useEffect(() => {
+    if (props.wake === shown.current) return;
+    shown.current = props.wake;
+    if (allowed !== false) refresh();
+  }, [props.wake]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The results follow the index (it grows while reading) and the options, without losing the chosen chip.
   const res = useMemo(
@@ -745,7 +759,7 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
             </View>
             {inkLeft ? (
               <Text style={st.small}>
-                Your handwriting on PDFs: {(inkLeft.total - inkLeft.left).toLocaleString()} of {pl(inkLeft.total, 'page')} read so far. Results from the rest will follow.
+                Your handwriting on PDFs and books: {inkRead(inkLeft)} so far. Results from the rest will follow.
               </Text>
             ) : null}
             <Text style={st.p}>{counts!.all ? `${pl(counts!.all, 'result')}. Tap one to open it.` : 'Nothing found. Settings explains what SuperSearch can and cannot see.'}</Text>
@@ -772,7 +786,7 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
             {stats && !progress ? (
               <Text style={st.small}>
                 Up to date: {pl(stats.notebooks, 'notebook')} ({pl(stats.pages, 'page')}), {pl(stats.pdfs, 'PDF or book')} with your notes, {pl(stats.files, 'name')}.
-                {inkLeft ? ` Handwriting on PDFs: ${(inkLeft.total - inkLeft.left).toLocaleString()} of ${pl(inkLeft.total, 'page')} read; it carries on each time you open SuperSearch.` : ''}
+                {inkLeft ? ` Your handwriting on PDFs and books: ${inkRead(inkLeft)}; reading carries on each time you open SuperSearch.` : ''}
               </Text>
             ) : null}
           </>

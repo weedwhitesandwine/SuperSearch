@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1 (5 December 2026)
+
+- **Words run together are found.** The handwriting recognition sometimes joins two words (“are incomplete” read as “areincomplete”). On pages, a word of four letters or more is now also found inside a longer word, shown as a close match. File and folder names still match from the start of a word.
+- **Fixed: searching from an open PDF could lose that page.** The page on screen is read again to catch writing not saved yet, but its old text was dropped first, and with the PDF open the tablet sometimes never answers the request for its strokes, so the page went missing from results and reading stopped for good. The old text now stays until a new reading succeeds, and a request the tablet doesn't answer is given up after a few seconds; reading carries on next time.
+- **Pages with no words count as read.** When the recognition finds no words on a PDF page (ticks, underlines, a drawing), the page is now done instead of being tried again on every open, so the "pages read" count reaches the total.
+- **Clearer count.** The handwriting count now says what it counts: "14 of the 17 pages you wrote on are read", pages written on, not PDFs.
+
 ## 1.0.0 (29 November 2026)
 
 - Daytrace becomes SuperSearch: one box for words, a file name or a day.
