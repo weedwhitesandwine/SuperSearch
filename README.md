@@ -35,6 +35,12 @@ Words and a day together (`banana nov 21`) find pages from that day with those w
 - **Close matches** (off by default) also finds words a letter or two out, for handwriting the recognition slightly misread. Those results say "Close match".
 - **⛤ Starred pages** shows only pages with a star you drew (the hand-drawn pentagram), on its own or with words or a day.
 
+## Leaving things out
+
+If you share your Supernote, or just don't want some files turning up, open **Settings → Choose files and folders…** and tap **Leave out** beside any file or folder. A folder takes everything in it, including what you add later. Left-out files never appear in results, SuperSearch doesn't read them, and it forgets what it had already read. They are listed at the top of Settings; **Put back** makes one searchable again.
+
+This only keeps them out of SuperSearch: they can still be opened anywhere else. If you rename or move one, leave it out again.
+
 ## Handwriting on PDFs and books
 
 Your writing on a PDF or book is stored as a picture, not as text. SuperSearch reads it with the Supernote's own handwriting recognition, once for each page you wrote on, and again only when you change that page. On a Manta that takes about 0.6 seconds a page. If reading them all the first time would take more than a minute, SuperSearch asks first; you can search everything else while it reads, and it carries on where it stopped each time you open it. Settings shows the count and the time, and turns it off.

@@ -10,7 +10,7 @@ import {SearchScreen} from './src/SearchScreen';
 import {currentFile, isNote, unwrap} from './src/engine';
 
 const N = NativeModules.SuperSearchNative;
-const VERSION = '1.0.1';
+const VERSION = '1.1.0';
 const close = () => PluginManager.closePluginView().catch(() => {});
 
 /** Open a notebook or document at a page (1-based; 0 = where it was left). The file already open

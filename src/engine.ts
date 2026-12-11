@@ -131,6 +131,11 @@ export interface Index {
 }
 
 export type Sort = 'best' | 'newest';
+/** A file or folder the user keeps out of search. */
+export interface LeftOut {
+  path: string;
+  dir: boolean;
+}
 export interface Settings {
   /** Also list pages that were only added (not written on) in the time searched. */
   added: boolean;
@@ -143,8 +148,37 @@ export interface Settings {
   sort: Sort;
   /** The last searches, newest first. */
   recent: string[];
+  /** Files and folders never read or listed (a folder: everything in it too). */
+  leftOut: LeftOut[];
 }
-export const DEFAULT_SETTINGS: Settings = {added: true, fuzzy: false, pdfInk: null, monthFirst: false, sort: 'best', recent: []};
+export const DEFAULT_SETTINGS: Settings = {added: true, fuzzy: false, pdfInk: null, monthFirst: false, sort: 'best', recent: [], leftOut: []};
+
+/** Whether a path is left out of search: itself, the writing on it (.mark), or inside a folder that is. */
+export const isLeftOut = (p: string, out: LeftOut[]): boolean => out.some(x => p === x.path || p === `${x.path}.mark` || p.startsWith(`${x.path}/`));
+
+/** The index without what is left out (the same index when nothing is). */
+export function withoutLeftOut(i: Index, out: LeftOut[]): Index {
+  if (!out.length) return i;
+  const keep = <T>(o: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(o).filter(([p]) => !isLeftOut(p, out)));
+  return {...i, files: i.files.filter(f => !isLeftOut(f.path, out)), notes: keep(i.notes), marks: keep(i.marks)};
+}
+
+/** What is in a folder, for choosing what to leave out: folders first, then files, by name. Things
+ *  left out are not in the index, so they come from their own list. '' = the top: the shared folders
+ *  and SD cards. */
+export function listFolder(index: Index, here: string, out: LeftOut[]): LeftOut[] {
+  const found = new Map<string, LeftOut>();
+  const add = (path: string, d: boolean) => found.set(path, {path, dir: d});
+  if (!here) {
+    ROOTS.forEach(p => add(p, true));
+    for (const f of index.files) if (!f.path.startsWith(`${SHARED}/`)) add(f.path.split('/').slice(0, 3).join('/'), true);
+    for (const x of out) if (!x.path.startsWith(`${SHARED}/`)) add(x.path.split('/').slice(0, 3).join('/'), true);
+  } else {
+    for (const f of index.files) if (parentOf(f.path) === here) add(f.path, f.dir);
+    for (const x of out) if (parentOf(x.path) === here) add(x.path, x.dir);
+  }
+  return Array.from(found.values()).sort((a, b) => Number(b.dir) - Number(a.dir) || (here ? baseName(a.path).localeCompare(baseName(b.path)) : 0));
+}
 
 let dir: Promise<string> | null = null;
 const dataDir = () => (dir ??= N.dataDir());
@@ -161,6 +195,7 @@ const writeJson = async (name: string, v: unknown) => N.writeText(`${await dataD
 
 export async function loadSettings(): Promise<Settings> {
   const s = {...DEFAULT_SETTINGS, ...((await readJson<Settings>('settings.json')) ?? {})};
+  if (!Array.isArray(s.leftOut)) s.leftOut = [];
   setDateOrder(s.monthFirst);
   return s;
 }
@@ -205,7 +240,7 @@ export interface UpdateOptions {
 export async function updateIndex(index: Index, s: Settings, o: UpdateOptions): Promise<Index> {
   const fresh = !!o.fresh;
   const sd: string[] = (await Promise.resolve(N.storageVolumes?.()).catch(() => null)) ?? [];
-  const list: string = (await N.listAll([...ROOTS, ...sd], SKIP_DIRS)) ?? '';
+  const list: string = (await N.listAll([...ROOTS, ...sd], [...SKIP_DIRS, ...s.leftOut.map(x => x.path)])) ?? '';
 
   const files: FileRec[] = [];
   const notes: {path: string; mtime: number; size: number}[] = [], marks: typeof notes = [];
@@ -214,6 +249,7 @@ export async function updateIndex(index: Index, s: Settings, o: UpdateOptions): 
     if (!line) continue;
     const a = line.indexOf('\t'), b = line.indexOf('\t', a + 1), c = line.indexOf('\t', b + 1);
     const isDir = line[0] === 'd', mtime = Number(line.slice(a + 1, b)), size = Number(line.slice(b + 1, c)), path = line.slice(c + 1);
+    if (isLeftOut(path, s.leftOut)) continue;
     for (let i = 0; i < line.length; i += 7) sig = (sig * 31 + line.charCodeAt(i)) | 0;
     sig = (sig * 31 + line.length) | 0;
     if (/\.mark$/i.test(path)) marks.push({path, mtime, size});
@@ -296,7 +332,7 @@ export async function updateIndex(index: Index, s: Settings, o: UpdateOptions): 
 
   // The document open underneath: writing not saved yet. Its new pages come from the document itself,
   // and the page on screen is read again.
-  const openDoc = o.openFile && !isNote(o.openFile) ? o.openFile : null;
+  const openDoc = o.openFile && !isNote(o.openFile) && !isLeftOut(o.openFile, s.leftOut) ? o.openFile : null;
   if (openDoc) {
     const mp = openDoc + '.mark';
     const live = unwrap<number[]>(await answer(Promise.resolve(PluginFileAPI.getMarkPages(openDoc))).catch(() => null)) ?? [];
@@ -794,7 +830,7 @@ export function search(index: Index, query: string, o: SearchOptions): Results {
     dayWords: r && r.from === r.to ? dayWords(r.from) : [],
   };
   if (!words && !r && !starred) return res;
-  const inScope = (p: string) => !o.scope || p.startsWith(o.scope + '/');
+  const inScope = (p: string) => (!o.scope || p.startsWith(o.scope + '/')) && !isLeftOut(p, s.leftOut);
   const wanted = fold(split.rest).replace(/[\s_.-]+/g, ' ').trim();
 
   // ---- names: folders, then files (not when only starred pages are wanted)

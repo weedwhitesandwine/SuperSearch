@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0 (12 December 2026)
+
+- **Leave files and folders out of search.** Settings → **Choose files and folders…** lets you pick any file or folder (with everything in it) that should never show up: not its name, its pages, its keywords, or the dots on the calendar. SuperSearch stops reading it and forgets what it had read. Everything left out is listed at the top of Settings with a **Put back** button.
+
 ## 1.0.1 (5 December 2026)
 
 - **Words run together are found.** The handwriting recognition sometimes joins two words (“are incomplete” read as “areincomplete”). On pages, a word of four letters or more is now also found inside a longer word, shown as a close match. File and folder names still match from the start of a word.

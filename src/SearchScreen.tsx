@@ -13,17 +13,23 @@ import {PluginManager, PluginNoteAPI} from 'sn-plugin-lib';
 
 import {addDays, DayKey, firstOfMonth, keyOf, longDay, MONTH_NAMES, shortDay, splitQuery} from './dates';
 import {
+  baseName,
   busyDays,
   countOf,
   currentFile,
   DEFAULT_SETTINGS,
   FileHit,
   Filter,
+  folderOf,
   Index,
   indexStats,
   inkCounts,
+  isLeftOut,
   isNote,
   KIND_FILTER,
+  kindOf,
+  LeftOut,
+  listFolder,
   ListHit,
   loadIndex,
   loadSettings,
@@ -32,6 +38,7 @@ import {
   ordered,
   parentOf,
   Results,
+  ROOTS,
   saveSettings,
   search,
   Seg,
@@ -39,6 +46,7 @@ import {
   snippet,
   updateIndex,
   When,
+  withoutLeftOut,
 } from './engine';
 
 const INK = '#000000';
@@ -333,8 +341,62 @@ function ResultList({res, filter, open, onScope}: {res: Results; filter: Filter;
   );
 }
 
+// ------------------------------------------------------------------ left out of search
+const isSd = (p: string) => /^\/storage\/[^/]+$/.test(p);
+const nameOf = (p: string) => (isSd(p) ? `SD card ${baseName(p)}` : baseName(p));
+
+/** One file or folder with a button to leave it out of search, or to put it back. */
+function LeaveRow({x, out, sub, onOpen, onToggle}: {x: LeftOut; out: boolean; sub?: string; onOpen?: () => void; onToggle: () => void}) {
+  return (
+    <View style={st.row}>
+      <Pressable onPress={onOpen} disabled={!onOpen} style={{flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 48}}>
+        <Text style={st.ic}>{GLYPH[kindOf(x.path, x.dir)]}</Text>
+        <View style={{flex: 1, marginRight: 10}}>
+          <Text style={st.rowName} numberOfLines={1}>
+            {nameOf(x.path)}
+            {onOpen ? '  ›' : ''}
+          </Text>
+          {sub ? (
+            <Text style={st.rowPath} numberOfLines={1}>
+              {sub}
+            </Text>
+          ) : null}
+        </View>
+      </Pressable>
+      <Btn small filled={out} label={out ? 'Put back' : 'Leave out'} onPress={onToggle} />
+    </View>
+  );
+}
+
+/** Look through the folders and choose what to leave out of search. */
+function LeaveOutPage({index, leftOut, onToggle, onDone}: {index: Index | null; leftOut: LeftOut[]; onToggle: (x: LeftOut) => void; onDone: () => void}) {
+  const [here, setHere] = useState('');
+  const items = useMemo(() => (index ? listFolder(index, here, leftOut) : []), [index, here, leftOut]);
+  const isOut = (x: LeftOut) => leftOut.some(y => y.path === x.path);
+  const up = () => setHere(ROOTS.includes(here) || isSd(here) ? '' : parentOf(here));
+  return (
+    <View style={st.screen}>
+      <Header title="Leave out of search" right={<Btn filled label="Done" onPress={onDone} />} />
+      <ScrollView key={here} contentContainerStyle={{padding: 22, paddingBottom: 60}}>
+        {here ? (
+          <View style={[st.rowWrap, {alignItems: 'center', flexWrap: 'nowrap'}]}>
+            <Btn small label="‹ Up" onPress={up} />
+            <Text style={[st.rowName, {flex: 1, marginLeft: 4}]} numberOfLines={1}>
+              {isSd(here) ? nameOf(here) : `${folderOf(here) === 'Internal storage' ? '' : folderOf(here) + '/'}${baseName(here)}`}
+            </Text>
+          </View>
+        ) : (
+          <Text style={st.p}>Tap a folder to look inside it. Leave out a folder and everything in it stays out of search, including anything you add to it later.</Text>
+        )}
+        <More items={items} render={x => <LeaveRow key={x.path} x={x} out={isOut(x)} sub={x.dir && isOut(x) ? 'Left out, with everything in it' : isOut(x) ? 'Left out' : undefined} onOpen={x.dir && !isOut(x) ? () => setHere(x.path) : undefined} onToggle={() => onToggle(x)} />} />
+        {!items.length ? <Text style={st.p}>{index ? 'Nothing in this folder.' : 'Still reading your files.'}</Text> : null}
+      </ScrollView>
+    </View>
+  );
+}
+
 // ------------------------------------------------------------------ settings
-function SettingsPage({settings, setSettings, onBack, onReread, index, version, credit}: {settings: Settings; setSettings: (s: Settings) => void; onBack: () => void; onReread: () => void; index: Index | null; version: string; credit: string}) {
+function SettingsPage({settings, setSettings, onBack, onReread, onLeaveOut, onToggleOut, index, version, credit}: {settings: Settings; setSettings: (s: Settings) => void; onBack: () => void; onReread: () => void; onLeaveOut: () => void; onToggleOut: (x: LeftOut) => void; index: Index | null; version: string; credit: string}) {
   const s = index ? indexStats(index) : null;
   const ink = index?.ink;
   const counts = index ? inkCounts(index) : null;
@@ -342,6 +404,20 @@ function SettingsPage({settings, setSettings, onBack, onReread, index, version, 
     <View style={st.screen}>
       <Header title="SuperSearch settings" right={<Btn filled label="Done" onPress={onBack} />} />
       <ScrollView contentContainerStyle={{padding: 22, paddingBottom: 60}}>
+        <Text style={[st.h2, {marginTop: 0}]}>Left out of search</Text>
+        <Text style={st.p}>
+          {settings.leftOut.length
+            ? 'These never appear in results, and SuperSearch doesn’t read them. Put one back to find it again.'
+            : 'Nothing is left out. Choose files or folders and they never appear in results, until you put them back.'}
+        </Text>
+        {settings.leftOut.map(x => (
+          <LeaveRow key={x.path} x={x} out sub={isSd(x.path) || ROOTS.includes(x.path) ? undefined : folderOf(x.path)} onToggle={() => onToggleOut(x)} />
+        ))}
+        <View style={st.rowWrap}>
+          <Btn label="Choose files and folders…" onPress={onLeaveOut} />
+        </View>
+        <Text style={st.small}>This only keeps them out of SuperSearch; they can still be opened anywhere else. If you rename or move one, leave it out again.</Text>
+
         <Text style={st.h2}>What it searches</Text>
         <Text style={st.bullet}>• Names of every folder and file in Note, Document, MyStyle, EXPORT, INBOX and SCREENSHOT, and on an SD card, pictures included.</Text>
         <Text style={st.bullet}>• Inside notebooks: your handwriting (in real-time recognition notebooks), typed text boxes and keywords. Text boxes and keywords are found in every notebook, recognition or not.</Text>
@@ -456,7 +532,7 @@ interface Active {
 }
 
 export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
-  const [page, setPage] = useState<'search' | 'settings' | 'dates'>('search');
+  const [page, setPage] = useState<'search' | 'settings' | 'dates' | 'leaveout'>('search');
   const [index, setIndexState] = useState<Index | null>(null);
   const [settings, setSettingsState] = useState<Settings>(DEFAULT_SETTINGS);
   const [progress, setProgress] = useState<{what: string; done: number; total: number} | null>(null);
@@ -479,7 +555,9 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
   const again = useRef<boolean | null>(null);
   const firstRun = useRef(true);
 
-  const setIndex = (i: Index) => {
+  // whatever is left out goes at once, also from a read already running when it was chosen
+  const setIndex = (full: Index) => {
+    const i = withoutLeftOut(full, settingsRef.current.leftOut);
     indexRef.current = i;
     setIndexState(i);
   };
@@ -489,6 +567,17 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
     setSettingsState(s);
     saveSettings(s).catch(() => {});
     if (startInk) refresh();
+  };
+  const toggleOut = (x: LeftOut) => {
+    const now = settingsRef.current.leftOut;
+    const leftOut = now.some(y => y.path === x.path) ? now.filter(y => y.path !== x.path) : [...now, x];
+    setSettings({...settingsRef.current, leftOut});
+    if (scope && isLeftOut(scope, leftOut)) {
+      setScope(null);
+      setActive(a => a && {...a, scope: null});
+    }
+    if (indexRef.current) setIndex(indexRef.current);
+    refresh();
   };
 
   /** Bring the index up to date. One at a time: a request while one runs is done after it. */
@@ -556,7 +645,7 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
   // The results follow the index (it grows while reading) and the options, without losing the chosen chip.
   const res = useMemo(
     () => (index && active ? search(index, active.q, {when: active.when, settings, headings: heads, scope: active.scope, starred: active.starred}) : null),
-    [index, active, settings.fuzzy, settings.added, settings.sort, settings.monthFirst, heads], // eslint-disable-line react-hooks/exhaustive-deps
+    [index, active, settings.fuzzy, settings.added, settings.sort, settings.monthFirst, settings.leftOut, heads], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const busy = useMemo(() => (index ? busyDays(index) : new Set<DayKey>()), [index, settings.monthFirst]); // eslint-disable-line react-hooks/exhaustive-deps
   const stats = useMemo(() => (index ? {...indexStats(index), ink: inkCounts(index)} : null), [index]);
@@ -622,12 +711,15 @@ export function SearchScreen(props: SearchScreenProps): React.JSX.Element {
         index={index}
         version={props.version}
         credit={props.credit}
+        onLeaveOut={() => setPage('leaveout')}
+        onToggleOut={toggleOut}
         onReread={() => {
           setPage('search');
           refresh(true);
         }}
       />
     );
+  if (page === 'leaveout') return <LeaveOutPage index={index} leftOut={settings.leftOut} onToggle={toggleOut} onDone={() => setPage('settings')} />;
   if (page === 'dates')
     return (
       <DatesPage

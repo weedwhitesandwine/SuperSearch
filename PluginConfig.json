@@ -6,8 +6,8 @@
   "iconPath": "assets/icon.png",
   "desc": "SuperSearch searches your Supernote like a search engine, and finds what you wrote on any day.\n\nOne box for words, a file name or a day. Results come in order: folders, files by name (notes, PDFs, books, pictures, also on an SD card), then pages with the words inside them: your handwriting in real-time recognition notebooks, typed text boxes, keywords, and your handwriting on PDFs and books. Each page shows the line it is on and when it was written. Tap a result to open it at that page.\n\nType a day (nov 21, 21/11, yesterday, monday) or tap one on the calendar to see files named for it, every page written or added that day with why it matched, and pages that mention it. Words and a day together (banana nov 21) find pages from that day with those words. The When menu limits any search to the last week, the last month or dates you choose. Close matches finds words the recognition slightly misread; Starred pages shows pages with a star you drew; Search in here searches one folder.\n\nOpen it from the plugin button in the toolbar of a note or document. Needs permission to read your files; it never changes them. No internet.",
   "author": "weedwhitesandwine",
-  "versionName": "1.0.1",
-  "versionCode": "7",
+  "versionName": "1.1.0",
+  "versionCode": "8",
   "uses-permissions": [
     "plugin.permission.FILE:READ"
   ]
